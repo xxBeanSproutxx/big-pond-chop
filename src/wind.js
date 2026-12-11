@@ -562,12 +562,13 @@ function applyForcing(series, opts = {}) {
 // (selectBlock) and have been through waveMath.integrateWaveState once. The
 // shadow series is a copy, so the displayed forecast is never modified.
 function attachModelWaveState(series, opts = {}) {
+  const hasSpeed = (m) => m && m.speed != null && Number.isFinite(Number(m.speed));
   for (const key of ['hrrr', 'gfs', 'ecmwf']) {
     let first = -1, last = -1;
     for (let i = 0; i < series.length; i++) {
       const c = series[i].confidence;
       const m = c && c.modelWind && c.modelWind[key];
-      if (m && Number.isFinite(Number(m.speed))) {
+      if (hasSpeed(m)) {
         if (first < 0) first = i;
         last = i;
       }
@@ -578,7 +579,7 @@ function attachModelWaveState(series, opts = {}) {
       const e = series[i];
       const m = e.confidence && e.confidence.modelWind && e.confidence.modelWind[key];
       let copy;
-      if (m && Number.isFinite(Number(m.speed))) {
+      if (hasSpeed(m)) {
         copy = { ...e, speedMph: m.speed, gustMph: m.gust, tempF: m.temp, dirTrueDeg: m.dir, confidence: null };
       } else {
         copy = { ...e, speedMph: 0, gustMph: 0, dirTrueDeg: 0, confidence: null };
@@ -594,11 +595,11 @@ function attachModelWaveState(series, opts = {}) {
     waveMath.integrateWaveState(shadow);
     for (let j = 0; j < shadow.length; j++) {
       const orig = series[first + j];
-      if (!orig.confidence) continue;
-      const m = orig.confidence.modelWind && orig.confidence.modelWind[key];
+      const m = orig.confidence && orig.confidence.modelWind && orig.confidence.modelWind[key];
+      if (!orig.confidence || !hasSpeed(m)) continue;
       if (!orig.confidence.modelWave) orig.confidence.modelWave = {};
       orig.confidence.modelWave[key] = {
-        label: m ? m.label : null,
+        label: m.label,
         waveWindMph: shadow[j].waveWindMph,
         waveDirDeg: shadow[j].waveDirDeg,
       };

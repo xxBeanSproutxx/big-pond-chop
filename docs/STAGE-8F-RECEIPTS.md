@@ -58,21 +58,21 @@ weather, wave-state, parity, sun-times.
 
 | wind bin (mph) | frames | High | Med | Low | none |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 0-5 | 92 | 1 | 8 | 83 | 0 |
-| 5-10 | 524 | 14 | 0 | 510 | 0 |
-| 10-15 | 540 | 32 | 7 | 501 | 0 |
-| 15-20 | 180 | 67 | 20 | 93 | 0 |
+| 0-5 | 92 | 31 | 16 | 45 | 0 |
+| 5-10 | 524 | 149 | 174 | 201 | 0 |
+| 10-15 | 540 | 297 | 64 | 179 | 0 |
+| 15-20 | 180 | 73 | 29 | 78 | 0 |
 | 20-25 | 32 | 25 | 7 | 0 | 0 |
 | 25+ | 72 | 22 | 31 | 19 | 0 |
-| **all** | 1440 | 161 | 73 | 1206 | 0 |
+| **all** | 1440 | 597 | 321 | 522 | 0 |
 
-The 15-day horizon is dominated by days 3–15, where HRRR has ended and GFS/ECMWF (both
-coarse at that range) genuinely diverge — those frames are honestly Low. The current
-frame is solidly High:
+Frames without a real model speed no longer get a placeholder `modelWave` entry, so a
+missing HRRR frame can no longer read as a 0 mph model. The 15-day horizon is dominated
+by days 3–15, where HRRR has ended and GFS/ECMWF (both coarse at that range) genuinely
+diverge. The current frame is solidly High:
 
-- `2026-12-11T14:45`, selected 16.5 mph (HRRR)
-- badge **High**, range **Models: 2.0–2.3 ft** (spread 0.3 ft)
-- model waves HRRR 2.04 ft, GFS 2.04 ft, ECMWF 2.30 ft
+- `2026-12-11T15:00`, selected 15.9 mph
+- badge **High**, range **Models: 2.0–2.3 ft** (spread 0.23 ft)
 
 ## Cache
 `CACHE_NAME = 'bpc-cache-v41'`. No public artifact (`public/tables.v1.bin` or any other

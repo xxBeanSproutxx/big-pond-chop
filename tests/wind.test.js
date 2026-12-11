@@ -244,6 +244,30 @@ check('modelWind: ECMWF full correction, GFS half only when HRRR is absent', () 
   assert.ok(conf[2].modelWind.ecmwf.speed > 14, `ecmwf ${conf[2].modelWind.ecmwf.speed}`);
   assert.strictEqual(conf[2].modelWind.hrrr.speed, null, 'missing speed preserved as null');
 });
+check('attachModelWaveState skips placeholder frames (no model speed)', () => {
+  const s = [];
+  for (let i = 0; i < 4; i++) {
+    const hrrrSpeed = i <= 1 ? 20 : null;
+    s.push({
+      time: `2026-12-11T00:${String(i * 15).padStart(2, '0')}`,
+      speedMph: 20, gustMph: 25, tempF: 30, dirTrueDeg: 315, bearingGrid: 315, tEffH: 1,
+      confidence: {
+        level: 'med',
+        modelWind: {
+          hrrr: { label: 'HRRR', speed: hrrrSpeed, dir: 315, gust: 25, temp: 30 },
+          gfs: { label: 'GFS', speed: 22, dir: 315, gust: 27, temp: 30 },
+          ecmwf: { label: 'ECMWF', speed: 14, dir: 315, gust: 16, temp: 30 },
+        },
+      },
+    });
+  }
+  attachModelWaveState(s, { waterTempF: 40 });
+  assert.ok(Number.isFinite(s[0].confidence.modelWave.hrrr.waveWindMph), 'frame 0 hrrr kept');
+  assert.ok(Number.isFinite(s[1].confidence.modelWave.hrrr.waveWindMph), 'frame 1 hrrr kept');
+  assert.strictEqual(s[2].confidence.modelWave.hrrr, undefined, 'frame 2 hrrr placeholder skipped');
+  assert.strictEqual(s[3].confidence.modelWave.hrrr, undefined, 'frame 3 hrrr placeholder skipped');
+  assert.ok(Number.isFinite(s[2].confidence.modelWave.gfs.waveWindMph), 'gfs still attached');
+});
 check('attachModelWaveState fills modelWave; missing model does not throw', () => {
   const s = [];
   for (let i = 0; i < 4; i++) {
