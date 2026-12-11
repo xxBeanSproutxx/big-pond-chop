@@ -6,6 +6,7 @@
 const { BATHY_ROWS, BATHY_COLS, BATHY_CELLS, LAND_U16 } = require('./tables');
 const waveMath = require('./wave-math');
 const ui = require('./ui');
+const shelter = require('./shelter');
 
 const SCALE_FT = 6.0;
 const TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
@@ -25,6 +26,9 @@ const STICKY_INSET = 56;    // 5L: sticky day header clears the 48 px #play butt
 // 6.4 D2.1/D2.2: suspend map encodes while a scrub gesture is live; the valve below caps it.
 const SUSPEND_MAX_MS = 1200; // anti-freeze: one paint per 1.2 s of continuous suspension
 const DRAG_RASTER_W = 512;   // 6.3 D3.5: drag-time raster width in device px (rest width 780)
+
+// Phase 8D part 2: public access records, loaded with the map data.
+let rampFeatures = [];
 
 // ---- affine warp ----
 function gridToLonlat(warp, col, row) {
@@ -401,6 +405,10 @@ function createFrameCache(opts = {}) {
 }
 
 // ---- browser app ----
+let boatClass = ui.BOAT_CLASS_DEFAULT;
+let nowIdxGlobal = 0;
+let bestGen = 0;
+
 async function mount(deps) {
   const { tables: T, wind, sunTimes } = deps;
   const sunTimesUtc = sunTimes && sunTimes.sunTimesUtc;
@@ -433,6 +441,16 @@ async function mount(deps) {
   const gaugeBars = document.getElementById('gauge-bars');
   const headerEl = document.querySelector('header');
   const comfortChip = document.getElementById('comfort-chip');
+  const confEl = document.getElementById('conf-badge');
+  const liveStrip = document.getElementById('live-strip');
+  const livePillEl = document.getElementById('live-pill');
+  const liveNoteEl = document.getElementById('live-note');
+  const shelterStrip = document.getElementById('shelter-strip');
+  const calmEl = document.getElementById('calm-pill');
+  const rampEl = document.getElementById('ramp-pill');
+  const bestStrip = document.getElementById('best-strip');
+  const bestPill = document.getElementById('best-pill');
+  const boatSelect = document.getElementById('boat-class');
   const windBadge = document.getElementById('wind-badge');
   const badgeText = document.getElementById('wind-badge-text');
   const badgeArrow = document.getElementById('wind-badge-arrow');
@@ -500,6 +518,26 @@ async function mount(deps) {
     h15Btn.setAttribute('aria-pressed', h === '15d' ? 'true' : 'false');
   }
 
+  // ---- stage 8D: boat-class comfort profile (localStorage, private-mode safe) ----
+  const BOAT_KEY = 'bpc-boat-class';
+  function readStoredBoatClass() {
+    try {
+      const key = localStorage.getItem(BOAT_KEY);
+      return key ? ui.boatProfile(key).key : null;
+    } catch (err) { return null; }
+  }
+  const storedBoat = readStoredBoatClass();
+  if (storedBoat) boatClass = storedBoat;
+  if (boatSelect) boatSelect.value = boatClass;
+  if (boatSelect) {
+    boatSelect.addEventListener('change', () => {
+      boatClass = ui.boatProfile(boatSelect.value).key;
+      boatSelect.value = boatClass;
+      try { localStorage.setItem(BOAT_KEY, boatClass); } catch (err) { /* private mode */ }
+      if (frames.length) showFrame(cur);
+    });
+  }
+
   const reducedMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   if (reducedMotion) body.classList.add('reduced-motion');
   const dpr = () => window.devicePixelRatio || 1;
@@ -563,11 +601,15 @@ async function mount(deps) {
     const meta = await fetchJson('public/meta.v1.json');
     const bins = await fetchProgress('public/tables.v1.bin', (f) => boot('Loading wave map…', f));
     const w = await fetchJson('public/warp.v1.json');
-    const spots = await fetchJson('public/spots.v1.json');
+    const [spots, rampsJson] = await Promise.all([
+      fetchJson('public/spots.v1.json'),
+      fetchJson('public/ramps.v1.json'),
+    ]);
     tables = T.decodeTables(bins);
     warp = w;
     gamma = meta.gamma_deg;
     features = spots.features || [];
+    rampFeatures = rampsJson.ramps || [];
     centroid = ui.centroidOfCorners(meta.wgs84_corners || w.corners);
     bounds = displayBounds(warp);
   }
@@ -604,6 +646,8 @@ async function mount(deps) {
   let map = null, overlay = null;
   let frames = [];
   let shoreDay = null;    // 6B: shore series matching `frames`; null when unavailable
+  let nowcast = null;     // 8C: live NWS nowcast from the last ingest; null when absent
+  let nowcastForecastSpeed = null; // the now-forecast speed the NWS delta is judged against
   let stepMin = 15;
   let cur = 0;
   const wideCache = {};   // wide ingest results keyed by horizon ('7d'/'15d') for zero-fetch toggles
@@ -1269,6 +1313,7 @@ async function mount(deps) {
     if (hit) return hit;
     const t0 = performance.now();
     const f = computeFrame(tables, frames[idx], { gamma, ...scratch });
+    const shelterRank = shelter.rankShelters(f.capped, tables, warp, features, rampFeatures);
     const raster = gatherRaster(f.capped, warp, W, H);
     const landFrac = landMaskRaster(warp, tables, W, H);
     const smooth = smoothRaster(raster, landFrac, W, H);
@@ -1278,6 +1323,7 @@ async function mount(deps) {
     const stats = {
       maxHs: f.maxHs, maxIdx: f.maxIdx, rollerFt: f.rollerFt, hlMax: f.hlMax,
       p10Ft, avgHsFt, peakLat: peak.lat, peakLon: peak.lon, entry: frames[idx],
+      shelter: shelterRank,
     };
     const pinVals = pinned ? { hsKs: f.afterKs[pinned.i], ts: f.ts[pinned.i] } : null;
     const entry = { url: null, stats, pinVals };
@@ -1344,7 +1390,7 @@ async function mount(deps) {
     // v1.2 rev3: the spot's own condition tag ("Walleye Chop"...). Same classifier as the
     // header chip, fed THIS spot's values — so it varies bay by bay. H/L survives only as
     // an input to the tier, not as a raw row (the acronym block read as noise on the phone).
-    const tier = ui.comfortTier({ maxHsFt: hs, rollerFt: hm, hlMax: hl, windMph: e.speedMph });
+    const tier = ui.comfortTier({ maxHsFt: hs, rollerFt: hm, hlMax: hl, windMph: e.speedMph }, boatClass);
     cardTierEl.className = `pill tier-${tier.key}`;
     cardTierEl.textContent = tier.label;
     card.dataset.tier = tier.key; // v1.2 rev7: tints the card's left spine
@@ -1398,6 +1444,7 @@ async function mount(deps) {
     body.dataset.windMph = e.speedMph.toFixed(1);
     body.dataset.bearingGrid = e.bearingGrid.toFixed(3);
     body.dataset.teffH = e.tEffH.toFixed(2);
+    body.dataset.boatClass = boatClass;
     // During a drag the tape UI is owned by the continuous scrub path (newest minute);
     // only the map paints. Otherwise the snapped frame owns the pill + tape.
     if (scrubbing && scrubMinutes != null) updateScrubUiMinutes(scrubMinutes);
@@ -1407,6 +1454,41 @@ async function mount(deps) {
     const pills = ui.windPills(e.speedMph, null, e.gustMph);
     lakeEl.textContent = pills.lake;
     gustEl.textContent = pills.gust;
+    const cb = ui.confidenceBadge(e.confidence);
+    if (confEl) {
+      if (!cb) {
+        confEl.hidden = true;
+        confEl.textContent = '—';
+        confEl.className = 'conf conf-low';
+        confEl.removeAttribute('title');
+      } else {
+        confEl.hidden = false;
+        confEl.textContent = cb.text;
+        confEl.className = 'conf conf-' + cb.level;
+        confEl.title = cb.title;
+      }
+    }
+    body.dataset.confidence = e.confidence ? e.confidence.level : '';
+    const lp = ui.livePill(nowcast, nowcastForecastSpeed);
+    if (liveStrip) {
+      liveStrip.hidden = false;
+      if (livePillEl) livePillEl.hidden = !lp;
+      if (lp) {
+        if (livePillEl) { livePillEl.textContent = lp.text; livePillEl.className = lp.cls; livePillEl.title = lp.title; }
+        if (liveNoteEl) liveNoteEl.textContent = 'NWS';
+      } else {
+        if (liveNoteEl) liveNoteEl.textContent = '';
+      }
+    }
+    const sl = ui.shelterLine(s.shelter);
+    if (shelterStrip) {
+      shelterStrip.hidden = !sl;
+      if (sl) {
+        if (calmEl) calmEl.textContent = sl.calmText;
+        if (rampEl) rampEl.textContent = sl.rampText;
+        shelterStrip.title = sl.title;
+      }
+    }
     const c = ui.compass(e.dirTrueDeg, e.speedMph);
     if (c.arrowDeg == null) {
       badgeArrow.style.display = 'none';
@@ -1421,7 +1503,7 @@ async function mount(deps) {
         `blowing toward ${Math.round(c.arrowDeg)} degrees`);
     }
     const tier = ui.comfortTier({ maxHsFt: s.maxHs, rollerFt: s.rollerFt, hlMax: s.hlMax,
-      windMph: e.speedMph });
+      windMph: e.speedMph }, boatClass);
     comfortChip.className = `tier-${tier.key}`;
     comfortChip.textContent = tier.label;
     // Hero number + sub + gauge (v1.3 sketch 009)
@@ -1595,6 +1677,47 @@ async function mount(deps) {
   // test hook: same handler the map click uses
   window.__bpcTap = (lat, lon) => placePin(L.latLng(lat, lon));
 
+  // Stage 8D part 3: best daylight fishing window across the next 48 h. Runs only on
+  // data apply (horizon change/refresh), never on scrub. Failure hides the strip.
+  function updateBestWindow() {
+    if (!bestStrip) return;
+    if (!frames.length || !sunTimesUtc) { bestStrip.hidden = true; return; }
+    try {
+      const endEx = Math.min(frames.length, nowIdxGlobal + 192);
+      const entries = [];
+      for (let i = nowIdxGlobal; i < endEx; i += 4) {
+        const f = computeFrame(tables, frames[i], { gamma, ...scratch });
+        entries.push({ time: frames[i].time, hs: f.maxHs });
+      }
+      const last = endEx - 1;
+      if (last >= nowIdxGlobal && (last - nowIdxGlobal) % 4 !== 0) {
+        const f = computeFrame(tables, frames[last], { gamma, ...scratch });
+        entries.push({ time: frames[last].time, hs: f.maxHs });
+      }
+      const sunByDate = {};
+      for (const e of entries) {
+        const date = e.time.slice(0, 10);
+        if (sunByDate[date]) continue;
+        const [y, m, d] = date.split('-').map(Number);
+        const st = sunTimesUtc(Date.UTC(y, m - 1, d, 18), wind.DEFAULT_POINT.lat, wind.DEFAULT_POINT.lon);
+        if (st && st.sunriseMs != null) {
+          sunByDate[date] = { rise: ui.clockHHMM(st.sunriseMs), set: ui.clockHHMM(st.sunsetMs) };
+        }
+      }
+      const best = ui.bestWindow(entries, sunByDate, { windowHours: 4 });
+      const line = ui.bestWindowLine(best);
+      if (line) {
+        bestStrip.hidden = false;
+        bestPill.textContent = line.text;
+        bestStrip.title = line.title;
+      } else {
+        bestStrip.hidden = true;
+      }
+    } catch (e) {
+      bestStrip.hidden = true;
+    }
+  }
+
   function applyWindData(data) {
     frames = data.day;
     // Storm demo (?storm=1): sweep each day 0 -> peak -> 0, peaks climbing
@@ -1621,6 +1744,9 @@ async function mount(deps) {
       }
     }
     shoreDay = data.shoreDay || null;
+    nowcast = data.nowcast || null;
+    nowcastForecastSpeed = data.day && Number.isFinite(data.currentIndex) && data.day[data.currentIndex]
+      ? data.day[data.currentIndex].speedMph : null;
     stepMin = data.stepMin || 15;
     builtMs = 0;
     frameCache.clear();
@@ -1636,6 +1762,7 @@ async function mount(deps) {
     const bootOverride = !applied && (q.has('hour') || q.has('frame'));
     applied = true;
     const nowIdx = Number.isFinite(data.currentIndex) ? data.currentIndex : 0;
+    nowIdxGlobal = nowIdx;
     // The now-tick marks the real "now"; an explicit ?hour=/?frame= override hides it.
     if (!q.has('hour') && !q.has('frame') && frames.length) {
       nowTickIdx = nowIdx;
@@ -1655,6 +1782,8 @@ async function mount(deps) {
       start = nowIdx;
     }
     showFrame(Number.isFinite(start) && start >= 0 ? start : 0);
+    const gen = ++bestGen;
+    setTimeout(() => { if (gen !== bestGen) return; updateBestWindow(); }, 0);
   }
 
   // Wind-only retry: map data is already decoded and never refetched.
@@ -1671,6 +1800,7 @@ async function mount(deps) {
     } catch (err) {
       console.error(err);
       hideBoot();
+      nowcast = null;
       showNote('wind unavailable — retry', refreshWind);
     }
   }
@@ -1693,6 +1823,7 @@ async function mount(deps) {
     } catch (err) {
       console.error(err);
       hideBoot();
+      nowcast = null;
       showNote('wind unavailable — retry', () => widenTo(h));
     } finally {
       widening = false;

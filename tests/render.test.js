@@ -475,6 +475,31 @@ check('two-badge row ids present; shore pill / arrow / help / popover deleted; h
   assert.ok(/#three \{[^}]*border-radius: 999px/.test(html),
     '#three must be pill-shaped (one grouped pill, separator inside)');
   assert.ok(row.includes('id="gust-u"'), '#gust-u must still be present');
+  // 8B: compact forecast-confidence badge inside the wind line.
+  assert.ok(html.includes('id="conf-badge"'), 'missing #conf-badge');
+  for (const cls of ['conf-high', 'conf-med', 'conf-low']) {
+    assert.ok(html.includes(cls), `missing .${cls} CSS`);
+  }
+  const iThree = html.indexOf('id="three"');
+  const iConf = html.indexOf('id="conf-badge"');
+  const iHeader = html.indexOf('</header>');
+  assert.ok(iThree >= 0 && iThree < iConf && iConf < iHeader,
+    '#conf-badge must sit inside #three (before </header>)');
+  // 8C/8D: live-vs-forecast strip sits just after the header, always shown (it also
+  // carries the boat selector); only the live pill starts hidden until NWS data lands.
+  assert.ok(html.includes('id="live-strip"'), 'missing #live-strip');
+  assert.ok(/<div id="live-strip">/.test(html), '#live-strip must not carry a hidden attribute');
+  assert.ok(/<span id="live-pill" hidden>/.test(html), '#live-pill must start hidden');
+  assert.ok(html.includes('id="boat-class"'), 'missing #boat-class');
+  for (const v of ['tiller', 'deepv', 'bigwater']) {
+    assert.ok(html.includes(`<option value="${v}"`), `missing boat option ${v}`);
+  }
+  assert.ok(/<option value="deepv" selected>/.test(html), 'deep-V must be the selected default');
+  const iHeaderEnd = html.indexOf('</header>');
+  const iLive = html.indexOf('id="live-strip"');
+  const iMap = html.indexOf('<div id="map">');
+  assert.ok(iHeaderEnd >= 0 && iHeaderEnd < iLive && iLive < iMap,
+    '#live-strip must sit after </header> and before <div id="map">');
 });
 check('6.2 typography, wind line and the minute pill are pinned', () => {
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
@@ -549,6 +574,33 @@ check('idxFromMinutes quantises to the 96-frame array (round, clamped, never 96)
     const i = idxFromMinutes(m, 15, n);
     assert.ok(Number.isInteger(i) && i >= 0 && i <= n - 1, `minutes ${m} -> ${i}`);
   }
+});
+
+console.log('\n== [16] stage 8D part 2 shelter strip markup ==');
+check('#shelter-strip exists, starts hidden, sits after #live-strip and before #map', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  assert.ok(html.includes('id="shelter-strip"'), 'missing #shelter-strip');
+  assert.ok(/<div id="shelter-strip" hidden>/.test(html), '#shelter-strip must start hidden');
+  assert.ok(html.includes('id="calm-pill"'), 'missing #calm-pill');
+  assert.ok(html.includes('id="ramp-pill"'), 'missing #ramp-pill');
+  const iLive = html.indexOf('id="live-strip"');
+  const iShelter = html.indexOf('id="shelter-strip"');
+  const iMap = html.indexOf('<div id="map">');
+  assert.ok(iLive >= 0 && iLive < iShelter && iShelter < iMap,
+    '#shelter-strip must sit after #live-strip and before <div id="map">');
+});
+
+console.log('\n== [17] stage 8D part 3 best window strip markup ==');
+check('#best-strip exists, starts hidden, sits after #shelter-strip and before #map', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  assert.ok(html.includes('id="best-strip"'), 'missing #best-strip');
+  assert.ok(/<div id="best-strip" hidden>/.test(html), '#best-strip must start hidden');
+  assert.ok(html.includes('id="best-pill"'), 'missing #best-pill');
+  const iShelter = html.indexOf('id="shelter-strip"');
+  const iBest = html.indexOf('id="best-strip"');
+  const iMap = html.indexOf('<div id="map">');
+  assert.ok(iShelter >= 0 && iShelter < iBest && iBest < iMap,
+    '#best-strip must sit after #shelter-strip and before <div id="map">');
 });
 
 console.log(`\n${failures === 0 ? 'ALL TESTS PASSED' : failures + ' TEST(S) FAILED'}`);

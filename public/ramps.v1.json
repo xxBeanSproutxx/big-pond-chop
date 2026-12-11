@@ -1,0 +1,18 @@
+{
+ "_meta": {
+  "source": "MN DNR public water access records via LakeCheck MN, lakeripple and OpenBoatLaunch, compiled 2026-12-11",
+  "note": "Major public accesses around Mille Lacs. Coordinates are the access site, not the ramp end. Trailer vs carry-in recorded where the source states it.",
+  "usage": "leeward ramp ranking: nearest water cell + mean Hs in a 500 m radius"
+ },
+ "ramps": [
+  { "name": "Isle", "kind": "trailer", "lat": 46.14322, "lon": -93.46123, "operator": "MN DNR", "trailer_spaces": 25 },
+  { "name": "Malmo", "kind": "trailer", "lat": 46.33590, "lon": -93.52684, "operator": "MN DNR", "trailer_spaces": 20 },
+  { "name": "Wahkon", "kind": "trailer", "lat": 46.12274, "lon": -93.52210, "operator": "City of Wahkon", "trailer_spaces": 4 },
+  { "name": "Pike Point (Garrison)", "kind": "trailer", "lat": 46.28641, "lon": -93.82096, "operator": "MN DNR", "trailer_spaces": 35 },
+  { "name": "North Garrison Bay", "kind": "trailer", "lat": 46.32630, "lon": -93.78009, "operator": "MN DNR", "trailer_spaces": 22 },
+  { "name": "Wealthwood", "kind": "trailer", "lat": 46.35040, "lon": -93.71450, "operator": "MN DNR", "trailer_spaces": 16 },
+  { "name": "Shah-bush-kung", "kind": "trailer", "lat": 46.19110, "lon": -93.75920, "operator": "MN DNR", "trailer_spaces": 57 },
+  { "name": "Cedar Creek", "kind": "trailer", "lat": 46.19470, "lon": -93.48910, "operator": "MN DNR", "trailer_spaces": 45 },
+  { "name": "Co Hwy 37", "kind": "carry-in", "lat": 46.34043, "lon": -93.74351, "operator": "Aitkin County", "trailer_spaces": 0 }
+ ]
+}

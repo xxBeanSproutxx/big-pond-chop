@@ -242,17 +242,42 @@ function compass(bearingDeg, speedMph) {
   };
 }
 
+// Stage 8D: boat-class comfort profiles. A smaller hull gets the same crew
+// discomfort at a lower sea, so its thresholds shrink; a big-water boat tolerates
+// more. The H/L red boundary is hull-independent (steepness, not height).
+const BOAT_CLASSES = {
+  tiller:   { key: 'tiller',   label: '14–16 ft Tiller',    hsScale: 0.80, rollerScale: 0.80 },
+  deepv:    { key: 'deepv',    label: '17–19 ft Deep-V',    hsScale: 1.00, rollerScale: 1.00 },
+  bigwater: { key: 'bigwater', label: '20+ ft Big Water',   hsScale: 1.25, rollerScale: 1.25 },
+};
+const BOAT_CLASS_DEFAULT = 'deepv';
+
+function boatProfile(key) {
+  return BOAT_CLASSES[key] || BOAT_CLASSES[BOAT_CLASS_DEFAULT];
+}
+
+function tierThresholds(boatClass) {
+  const p = boatProfile(boatClass);
+  return {
+    redHs: 3.5 * p.hsScale, redRoller: 5.8 * p.rollerScale,
+    amberHs: 2.5 * p.hsScale, amberRoller: 4.2 * p.rollerScale,
+    yellowHs: 1.5 * p.hsScale, yellowRoller: 2.5 * p.rollerScale,
+    hlRed: HL_RED,
+  };
+}
+
 // Condition tier, strict red -> amber -> yellow -> green (first match wins).
 // Missing/NaN inputs never trigger a condition. A green sea is relabelled "Calm · Flat"
 // when the wind is under 4 mph or the lake max is under 0.5 ft — never for rougher keys.
-function comfortTier(stats) {
+function comfortTier(stats, boatClass) {
   const s = stats || {};
+  const t = tierThresholds(boatClass);
   const maxHs = Number(s.maxHsFt), roller = Number(s.rollerFt), hl = Number(s.hlMax);
-  const at = (v, t) => Number.isFinite(v) && v >= t;
+  const at = (v, lim) => Number.isFinite(v) && v >= lim;
   let key = 'green';
-  if (at(maxHs, 3.5) || at(roller, 5.8) || at(hl, HL_RED)) key = 'red';
-  else if (at(maxHs, 2.5) || at(roller, 4.2)) key = 'amber';
-  else if (at(maxHs, 1.5) || at(roller, 2.5)) key = 'yellow';
+  if (at(maxHs, t.redHs) || at(roller, t.redRoller) || at(hl, t.hlRed)) key = 'red';
+  else if (at(maxHs, t.amberHs) || at(roller, t.amberRoller)) key = 'amber';
+  else if (at(maxHs, t.yellowHs) || at(roller, t.yellowRoller)) key = 'yellow';
   if (key === 'green') {
     const windMph = Number(s.windMph);
     if ((Number.isFinite(maxHs) && maxHs < CALM_HS_FT) ||
@@ -416,6 +441,131 @@ function windHeatGradient(speeds) {
   return `linear-gradient(90deg, ${stops.join(', ')})`;
 }
 
+function confidenceBadge(conf) {
+  const level = conf && (conf.level === 'high' || conf.level === 'med' || conf.level === 'low') ? conf.level : null;
+  if (!level) return null;
+  const text = level === 'high' ? 'High' : level === 'med' ? 'Med' : 'Low';
+  const spread = Number(conf.speedSpreadMph);
+  const dir = Number(conf.dirSpreadDeg);
+  const title = `${conf.model || 'model'} · spread ${Number.isFinite(spread) ? spread.toFixed(1) : '—'} mph · dir ${Number.isFinite(dir) ? Math.round(dir) + '°' : '—'}`;
+  return { text, level, title };
+}
+
+// Stage 8C: live-vs-forecast pill. null when either side is not a finite speed —
+// the strip stays hidden until NWS observations exist.
+function livePill(nowcast, forecastSpeed) {
+  const n = nowcast;
+  const num = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+  const live = num(n && n.speedMph);
+  const fc = num(forecastSpeed);
+  if (!n || live == null || fc == null) return null;
+  // Number(null) === 0 would read a missing direction as due north — treat null/'' as unknown.
+  const hasDir = n.dirDeg != null && n.dirDeg !== '' && Number.isFinite(Number(n.dirDeg));
+  const speed = Math.round(live);
+  const c = hasDir ? compass(n.dirDeg, speed) : null;
+  const sector = c && c.sector && c.sector !== 'Calm' ? ' ' + c.sector : '';
+  const delta = Math.round(live - fc);
+  const tail = delta === 0 ? ' · on forecast' : ` · ${delta > 0 ? '+' : ''}${delta} vs forecast`;
+  const text = `Live ${speed} mph${sector}${tail}`;
+  const cls = delta > 1 ? 'live-pos' : delta < -1 ? 'live-neg' : '';
+  const age = Number(n.ageMinMax);
+  const title = `NWS ${n.stationCount || 0} stations` +
+    (Number.isFinite(age) ? ` · oldest ${Math.round(age)} min` : '') +
+    (hasDir ? ` · vector dir ${Math.round(Number(n.dirDeg))}°` : '');
+  return { text, title, cls };
+}
+
+// Stage 8D part 3: clock + best daylight window helpers.
+let _clockHHMMFmt = null;
+function clockHHMM(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n)) return '';
+  if (!_clockHHMMFmt) {
+    _clockHHMMFmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: CHICAGO_TZ, hour: '2-digit', minute: '2-digit', hour12: false,
+    });
+  }
+  return _clockHHMMFmt.format(new Date(n)).replace(/^24:/, '00:');
+}
+
+function bestWindow(entries, sunByDate, opts = {}) {
+  try {
+    const list = Array.isArray(entries) ? entries : [];
+    const sun = sunByDate || {};
+    const windowHours = opts.windowHours || 4;
+    if (!list.length || !(windowHours >= 1)) return null;
+    let best = null;
+    const seen = new Set();
+    for (const e of list) {
+      if (!e || typeof e.time !== 'string') continue;
+      const date = e.time.slice(0, 10);
+      if (seen.has(date)) continue;
+      seen.add(date);
+      const s = sun[date];
+      if (!s || !s.rise || !s.set) continue;
+      const day = list.filter((x) => x && typeof x.time === 'string' &&
+        x.time.slice(0, 10) === date &&
+        x.time.slice(11, 16) >= s.rise && x.time.slice(11, 16) <= s.set);
+      if (day.length < windowHours) continue;
+      for (let i = 0; i + windowHours <= day.length; i++) {
+        let sum = 0, ok = true;
+        for (let j = i; j < i + windowHours; j++) {
+          const hs = Number(day[j].hs);
+          if (!Number.isFinite(hs)) { ok = false; break; }
+          sum += hs;
+        }
+        if (!ok) continue;
+        const meanHs = sum / windowHours;
+        if (best && meanHs >= best.meanHs) continue;
+        const start = day[i].time.slice(11, 16);
+        const end = day[i + windowHours - 1].time.slice(11, 16);
+        const h = (parseInt(end.slice(0, 2), 10) + 1) % 24;
+        const endEx = `${String(h).padStart(2, '0')}:00`;
+        best = { date, start, end, endExclusive: endEx < s.set ? endEx : s.set, meanHs };
+      }
+    }
+    return best;
+  } catch (e) {
+    return null;
+  }
+}
+
+function bestWindowLine(best) {
+  if (!best) return null;
+  const h12 = (hhmm) => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm == null ? '' : hhmm));
+    if (!m) return '';
+    const h = +m[1];
+    return `${h % 12 || 12} ${h < 12 ? 'AM' : 'PM'}`;
+  };
+  const start = h12(best.start), end = h12(best.endExclusive);
+  const span = start.slice(-2) === end.slice(-2)
+    ? `${start.slice(0, -3)}–${end}`
+    : `${start}–${end}`;
+  const meanText = (Math.round(Number(best.meanHs) * 10) / 10).toFixed(1);
+  return {
+    text: `Best: ${dayLabel(best.date, false)} · ${span} · ${meanText} ft`,
+    title: 'Calmest 4 h daylight window in the next 48 h',
+  };
+}
+
+// Stage 8D part 2: the shelter strip's calm-bay + leeward-ramp line. null when
+// the active frame has no ranked bays or ramps, so the strip stays hidden.
+function shelterLine(shelter) {
+  if (!shelter || (!shelter.bays?.length && !shelter.ramps?.length)) return null;
+  const fmt = (x) => `${Math.round(x.hs * 10) / 10} ft`;
+  const calm = (shelter.bays || []).slice(0, 3).map((b) => b.name).join(' · ');
+  const ramp = (shelter.ramps || [])[0];
+  return {
+    calmText: calm ? `Calm: ${calm}` : '',
+    rampText: ramp ? `Launch: ${ramp.name} ${fmt(ramp)}` : '',
+    title: [
+      ...(shelter.bays || []).slice(0, 3).map((b) => `${b.name} ${fmt(b)}`),
+      ...(shelter.ramps || []).slice(0, 2).map((r) => `${r.name} ${fmt(r)}`),
+    ].join(' · '),
+  };
+}
+
 module.exports = {
   HS_STOPS, HS_BREAKS, OVERLAY_OPACITY, CALM_RGBA,
   colorForHs, rgbForHs, rampGradient, percentile, p10, mean, barsForAvg,
@@ -423,7 +573,10 @@ module.exports = {
   nameSpot, describePin, sectorPhrase, sectorName, shortPlace, formatHeadline,
   FEATURE_RADIUS_M, SHORE_RADIUS_M,
   CALM_MPH, CALM_TIER_MPH, CALM_HS_FT, HL_RED, normalizeDeg, windPills, compass,
+  BOAT_CLASSES, BOAT_CLASS_DEFAULT, boatProfile, tierThresholds,
   comfortTier, formatClockLocal, formatPillTime, formatPillTimeAt, dayLabel,
   stampLine, conditionsLine, cardTopFor,
   WIND_HEAT, windHeatColor, windHeatGradient,
+  confidenceBadge, livePill, shelterLine,
+  clockHHMM, bestWindow, bestWindowLine,
 };

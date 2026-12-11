@@ -4,10 +4,18 @@
 // America/Chicago, past_days=1, forecast_days=2.
 
 const waveMath = require('./wave-math');
+const nowcast = require('./nowcast');
 
 const DEFAULT_POINT = { lat: 46.22, lon: -93.657 };
-// Stage 6A: fixed shore sample (South Harbor Township / Isle MN, on land).
-const SHORE_POINT = { lat: 46.13, lon: -93.57 };
+
+// Explicit multi-model request. Verified 2026-12-11: hrrr_conus is invalid;
+// ncep_nam_conus is discontinued upstream (all nulls), so it is not requested.
+const MODELS = [
+  { key: 'hrrr', id: 'gfs_hrrr', suffix: '_gfs_hrrr', label: 'HRRR' },
+  { key: 'gfs', id: 'gfs_seamless', suffix: '_gfs_seamless', label: 'GFS' },
+  { key: 'ecmwf', id: 'ecmwf_ifs025', suffix: '_ecmwf_ifs025', label: 'ECMWF' },
+];
+const MODEL_PARAM = MODELS.map((m) => m.id).join(',');
 
 const API = 'https://api.open-meteo.com/v1/forecast';
 const HOURLY = 'wind_speed_10m,wind_direction_10m,wind_gusts_10m,temperature_2m,precipitation,precipitation_probability';
@@ -274,15 +282,7 @@ function buildUrl(lat, lon, horizon) {
   const days = horizon === '7d' ? 7 : horizon === '15d' ? 16 : 2;
   return `${API}?latitude=${lat}&longitude=${lon}&hourly=${HOURLY}` +
     `&minutely_15=${MINUTELY}` +
-    `&wind_speed_unit=mph&temperature_unit=fahrenheit&precipitation_unit=inch&timezone=America%2FChicago&past_days=1&forecast_days=${days}`;
-}
-
-// Stage 6A dual-location variant: comma-joined coords, one request, forecast_days last.
-function buildDualUrl(lake, shore, horizon) {
-  const days = horizon === '7d' ? 7 : horizon === '15d' ? 16 : 2;
-  return `${API}?latitude=${lake.lat},${shore.lat}&longitude=${lake.lon},${shore.lon}` +
-    `&hourly=${HOURLY}` +
-    `&minutely_15=${MINUTELY}` +
+    `&models=${MODEL_PARAM}` +
     `&wind_speed_unit=mph&temperature_unit=fahrenheit&precipitation_unit=inch&timezone=America%2FChicago&past_days=1&forecast_days=${days}`;
 }
 
@@ -292,26 +292,169 @@ async function fetchWind(lat, lon, horizon) {
   return res.json();
 }
 
-async function fetchWindTwo(lake, shore, horizon) {
-  const res = await fetch(buildDualUrl(lake, shore, horizon), { cache: 'no-store' });
-  if (!res.ok) throw new Error(`open-meteo HTTP ${res.status}`);
-  return res.json();
+// A value is usable only if present and finite; returns a Number or null.
+function num(v) {
+  return v != null && Number.isFinite(Number(v)) ? Number(v) : null;
 }
 
-// Stage 6A: the live dual response is an ARRAY of 2 location objects. Index 0 has
-// no location_id and index 1 does, so key by position, never by location_id.
-function parseTwoLocations(json) {
-  if (!Array.isArray(json) || json.length < 2) return { lake: null, shore: null };
-  return { lake: json[0], shore: json[1] };
+// Weighted numeric blend; w applies to a, 1-w to b. Nulls fall through.
+function blendNum(a, b, w) {
+  if (a == null && b == null) return null;
+  if (a == null) return b;
+  if (b == null) return a;
+  return w * a + (1 - w) * b;
 }
 
-// A location object is usable only if its active source carries real wind speeds.
-function hasWindSpeed(json) {
-  const m = json && json.minutely_15;
-  const h = json && json.hourly;
-  const src = m && m.time && m.time.length > 1 ? m : h;
-  const sp = src && src.wind_speed_10m;
-  return Array.isArray(sp) && sp.some((v) => v != null && Number.isFinite(Number(v)));
+function blockVal(block, key, i) {
+  const a = block[key];
+  return Array.isArray(a) ? a[i] : undefined;
+}
+
+function firstFinite(block, keys, i) {
+  for (const k of keys) {
+    const v = num(blockVal(block, k, i));
+    if (v != null) return v;
+  }
+  return null;
+}
+
+// Select one time block's values across the three models, returning the flat
+// block and a parallel per-time confidence array. Legacy plain-key blocks are
+// left untouched with null confidence.
+function selectBlock(block, feather) {
+  const time = (block && block.time) || [];
+  const n = time.length;
+  const hasModels = MODELS.some((m) => Array.isArray(block['wind_speed_10m' + m.suffix]));
+  if (!hasModels) return { out: block, conf: null };
+
+  const speeds = new Array(n), dirs = new Array(n), gusts = new Array(n), temps = new Array(n);
+  const precips = new Array(n), probs = new Array(n), conf = new Array(n);
+
+  // hrrrLast = final frame with a usable HRRR speed, over the whole block.
+  let hrrrLast = -1;
+  const hrrrSp = block['wind_speed_10m' + MODELS[0].suffix] || [];
+  for (let i = 0; i < n; i++) if (num(hrrrSp[i]) != null) hrrrLast = i;
+
+  for (let i = 0; i < n; i++) {
+    const sp = {}, dr = {}, gu = {}, tp = {};
+    const speedVals = [], dirVals = [];
+    for (const m of MODELS) {
+      sp[m.key] = num(blockVal(block, 'wind_speed_10m' + m.suffix, i));
+      dr[m.key] = num(blockVal(block, 'wind_direction_10m' + m.suffix, i));
+      gu[m.key] = num(blockVal(block, 'wind_gusts_10m' + m.suffix, i));
+      tp[m.key] = num(blockVal(block, 'temperature_2m' + m.suffix, i));
+      if (sp[m.key] != null) speedVals.push(sp[m.key]);
+      if (dr[m.key] != null) dirVals.push(dr[m.key]);
+    }
+
+    const speedSpreadMph = speedVals.length ? Math.max(...speedVals) - Math.min(...speedVals) : 0;
+    let dirSpreadDeg = 0;
+    for (let a = 0; a < dirVals.length; a++) {
+      for (let b = a + 1; b < dirVals.length; b++) {
+        dirSpreadDeg = Math.max(dirSpreadDeg, bearingDelta(dirVals[a], dirVals[b]));
+      }
+    }
+    const models = speedVals.length;
+    let level;
+    if (models < 2) level = 'low';
+    else if (speedSpreadMph <= 2.5 && dirSpreadDeg <= 20) level = 'high';
+    else if (speedSpreadMph <= 5 && dirSpreadDeg <= 40) level = 'med';
+    else level = 'low';
+
+    // Fallback: 65/35 GFS/ECMWF when both exist, else whichever single one does.
+    let fb;
+    if (sp.gfs != null && sp.ecmwf != null) {
+      fb = {
+        speed: 0.65 * sp.gfs + 0.35 * sp.ecmwf,
+        gust: blendNum(gu.gfs, gu.ecmwf, 0.65),
+        temp: blendNum(tp.gfs, tp.ecmwf, 0.65),
+        dir: dr.gfs != null && dr.ecmwf != null ? lerpAngle(dr.gfs, dr.ecmwf, 0.35) : (dr.gfs != null ? dr.gfs : dr.ecmwf),
+        label: 'BLEND',
+      };
+    } else if (sp.gfs != null) {
+      fb = { speed: sp.gfs, gust: gu.gfs, temp: tp.gfs, dir: dr.gfs, label: 'GFS' };
+    } else if (sp.ecmwf != null) {
+      fb = { speed: sp.ecmwf, gust: gu.ecmwf, temp: tp.ecmwf, dir: dr.ecmwf, label: 'ECMWF' };
+    } else {
+      fb = { speed: null, gust: null, temp: null, dir: null, label: null };
+    }
+
+    let speed = null, dir = null, gust = null, temp = null, model = null;
+    if (sp.hrrr != null) {
+      if (fb.speed != null && hrrrLast - i < feather) {
+        const w = Math.max(0, (hrrrLast - i) / feather); // 1 = HRRR, 0 = fallback
+        speed = w * sp.hrrr + (1 - w) * fb.speed;
+        gust = blendNum(gu.hrrr, fb.gust, w);
+        temp = blendNum(tp.hrrr, fb.temp, w);
+        dir = dr.hrrr != null && fb.dir != null ? lerpAngle(fb.dir, dr.hrrr, w) : (dr.hrrr != null ? dr.hrrr : fb.dir);
+        model = w >= 0.999 ? 'HRRR' : (w > 0 ? 'BLEND' : fb.label);
+      } else {
+        speed = sp.hrrr; gust = gu.hrrr; temp = tp.hrrr; dir = dr.hrrr; model = 'HRRR';
+      }
+    } else if (fb.speed != null) {
+      speed = fb.speed; gust = fb.gust; temp = fb.temp; dir = fb.dir; model = fb.label;
+    }
+
+    const precipKeys = (base) => [base, base + '_gfs_seamless', base + '_ecmwf_ifs025', base + '_gfs_hrrr'];
+    precips[i] = firstFinite(block, precipKeys('precipitation'), i);
+    probs[i] = firstFinite(block, precipKeys('precipitation_probability'), i);
+
+    speeds[i] = speed; dirs[i] = dir; gusts[i] = gust; temps[i] = temp;
+    conf[i] = { time: time[i], level, speedSpreadMph, dirSpreadDeg, models, model };
+  }
+
+  return {
+    out: {
+      time,
+      wind_speed_10m: speeds,
+      wind_direction_10m: dirs,
+      wind_gusts_10m: gusts,
+      temperature_2m: temps,
+      precipitation: precips,
+      precipitation_probability: probs,
+    },
+    conf,
+  };
+}
+
+// json -> { payload, confidence }. payload keeps every top-level key but swaps
+// each time block for the selected flat values; confidence parallels block time.
+function selectModelPayload(json) {
+  const payload = { ...json };
+  const confidence = { minutely_15: null, hourly: null };
+  if (json && json.minutely_15) {
+    const r = selectBlock(json.minutely_15, 12);
+    payload.minutely_15 = r.out;
+    confidence.minutely_15 = r.conf;
+  }
+  if (json && json.hourly) {
+    const r = selectBlock(json.hourly, 3);
+    payload.hourly = r.out;
+    confidence.hourly = r.conf;
+  }
+  return { payload, confidence };
+}
+
+// Attach the matching confidence object to each series entry: exact time first,
+// else the containing hour; minutely_15 wins over hourly.
+function attachConfidence(series, conf) {
+  if (!conf) return series;
+  const exact = new Map();
+  const byHour = new Map();
+  for (const name of ['minutely_15', 'hourly']) {
+    const arr = conf[name];
+    if (!Array.isArray(arr)) continue;
+    for (const c of arr) {
+      if (!c || c.time == null) continue;
+      const h = c.time.slice(0, 13) + ':00';
+      if (!exact.has(c.time)) exact.set(c.time, c);
+      if (!byHour.has(h)) byHour.set(h, c);
+    }
+  }
+  for (const entry of series) {
+    entry.confidence = exact.get(entry.time) || byHour.get(entry.time.slice(0, 13) + ':00') || null;
+  }
+  return series;
 }
 
 // ?lat=&lon= override, else the lake-wide default point.
@@ -323,6 +466,70 @@ function pointFromQuery(search) {
     lat: Number.isFinite(lat) ? lat : DEFAULT_POINT.lat,
     lon: Number.isFinite(lon) ? lon : DEFAULT_POINT.lon,
   };
+}
+
+// Surface-water temperature climatology for Mille Lacs, °F, anchored mid-month.
+// Fallback for the thermal-stability term; a user override is passed through
+// opts.waterTempF. Linear between the 15th of each month, wrapping Dec -> Jan.
+const WATER_TEMP_F = [32.5, 32.7, 34.0, 40.0, 52.0, 64.0, 71.0, 71.0, 64.0, 52.0, 41.0, 34.5];
+
+function waterTempFForDate(dateStr) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr || '');
+  if (!m) return 60;
+  const year = Number(m[1]), month = Number(m[2]) - 1, day = Number(m[3]);
+  const dim = (mo) => new Date(Date.UTC(year, mo + 1, 0)).getUTCDate();
+  if (month < 0 || month > 11 || day < 1 || day > dim(month)) return 60;
+  if (day >= 15) {
+    const f = (day - 15) / dim(month);
+    const a = WATER_TEMP_F[month], b = WATER_TEMP_F[(month + 1) % 12];
+    return a + f * (b - a);
+  }
+  const prev = (month + 11) % 12;
+  const f = (dim(prev) - 15 + day) / dim(prev);
+  const a = WATER_TEMP_F[prev], b = WATER_TEMP_F[month];
+  return a + f * (b - a);
+}
+
+// deltaTF = T_air - T_water, °F. Piecewise-linear knots; SPM 1984 Fig. 3-8:
+// stable air (warmer air over colder water) damps, unstable air (colder air over warmer water) amplifies.
+// Clamped to [0.80, 1.25]; non-finite -> 1.
+const STABILITY_KNOTS = [
+  [-20, 1.22], [-15, 1.18], [-10, 1.12], [-5, 1.06], [0, 1.00],
+  [5, 0.95], [10, 0.90], [15, 0.85], [20, 0.80],
+];
+
+function stabilityFactor(deltaTF) {
+  if (!Number.isFinite(deltaTF)) return 1;
+  if (deltaTF <= -20) return 1.22;
+  if (deltaTF >= 20) return 0.80;
+  for (let i = 0; i < STABILITY_KNOTS.length - 1; i++) {
+    const [x0, y0] = STABILITY_KNOTS[i], [x1, y1] = STABILITY_KNOTS[i + 1];
+    if (deltaTF <= x1) return y0 + (deltaTF - x0) / (x1 - x0) * (y1 - y0);
+  }
+  return 0.80;
+}
+
+// Mutates the assembled series in place before integrateWaveState: derives the
+// gust excess above 1.25x mean speed, applies the thermal-stability factor to a
+// working waveSpeedMph, and records the diagnostics. Never touches speedMph or
+// gustMph (those are the displayed actuals).
+function applyForcing(series, opts = {}) {
+  const override = Number.isFinite(opts.waterTempF) ? opts.waterTempF : null;
+  for (const entry of series) {
+    const waterTempF = override != null ? override : waterTempFForDate(entry.time.slice(0, 10));
+    const airF = entry.tempF == null ? NaN : Number(entry.tempF);
+    const dTF = Number.isFinite(airF) ? airF - waterTempF : 0;
+    const rt = stabilityFactor(dTF);
+    const speedMph = Number(entry.speedMph);
+    const gustMph = Number(entry.gustMph);
+    const gustExtra = Number.isFinite(gustMph) && Number.isFinite(speedMph)
+      ? Math.max(0, gustMph - 1.25 * speedMph) : 0;
+    entry.waveSpeedMph = Math.min(60, Math.max(0, (speedMph + 0.25 * gustExtra) * rt));
+    entry.waterTempF = waterTempF;
+    entry.stability = rt;
+    entry.gustExtraMph = gustExtra;
+  }
+  return series;
 }
 
 // One raw location object -> 15-min series for the 24h window (native minutely_15
@@ -366,8 +573,8 @@ function seriesFor7d(json, gamma, today) {
 // back to hourly expanded 4x. horizon '24h' (default) is the single-day window;
 // '7d' assembles native minutely_15 through tomorrow (plus the past_days=1 seed)
 // with vector-blended hourly frames for days 3-7, then slices 7 local days.
-// Stage 6A: one batched request returns [lake, shore]; shoreDay is built through
-// the same series path and is null whenever the shore payload is unusable.
+// One single-location request; multi-model selection happens before series build.
+// opts.waterTempF overrides the water-temperature climatology in applyForcing.
 async function ingest(opts = {}) {
   const point = opts.point || DEFAULT_POINT;
   const gamma = opts.gamma != null ? opts.gamma : 0;
@@ -375,58 +582,59 @@ async function ingest(opts = {}) {
   const now = opts.now || new Date();
   const today = chicagoNow(now).date;
 
+  const useNowcast = opts.nowcast != null ? !!opts.nowcast : opts.json == null;
+  const liveP = opts.nowcastData
+    ? Promise.resolve(opts.nowcastData)
+    : (useNowcast ? nowcast.fetchNowcast({ now }).catch(() => null) : Promise.resolve(null));
+
   let payload;
   if (opts.json != null) {
     payload = opts.json;
   } else {
     try {
-      payload = await fetchWindTwo(point, SHORE_POINT, horizon);
+      payload = await fetchWind(point.lat, point.lon, horizon);
     } catch (e) {
       console.warn(`wind fetch failed: ${e.message}`);
       throw e;
     }
   }
-  const { lake, shore } = parseTwoLocations(payload);
-  const json = lake || payload; // legacy/single object stays the lake, as before
-  const shoreOk = shore && hasWindSpeed(shore);
+  const selected = selectModelPayload(payload);
+  const json = selected.payload;
 
   if (horizon === '7d' || horizon === '15d') {
     // seriesFor7d assembles the full available range (native through tomorrow,
     // hourly-expanded beyond) — the horizon only chooses how much we slice.
     const wideDays = horizon === '15d' ? 15 : 7;
     const series = seriesFor7d(json, gamma, today);
+    applyForcing(series, { waterTempF: opts.waterTempF });
+    const live = await liveP;
+    if (live) nowcast.applyNowcastBias(series, live, now);
     waveMath.integrateWaveState(series); // once, over the final assembled series
+    attachConfidence(series, selected.confidence);
     const day = selectRange(series, today, wideDays);
-    let shoreDay = null;
-    if (shoreOk) {
-      const shoreSeries = seriesFor7d(shore, gamma, today);
-      waveMath.integrateWaveState(shoreSeries);
-      shoreDay = selectRange(shoreSeries, today, wideDays);
-    }
     return {
       point, gamma, series, day, currentIndex: currentIndex(day, now),
-      raw: json, stepMin: 15, horizon, shoreDay,
+      raw: json, stepMin: 15, horizon, shoreDay: null, nowcast: live,
     };
   }
 
   const series = seriesFor24(json, gamma);
+  applyForcing(series, { waterTempF: opts.waterTempF });
+  const live = await liveP;
+  if (live) nowcast.applyNowcastBias(series, live, now);
   waveMath.integrateWaveState(series); // once, over the final assembled series
+  attachConfidence(series, selected.confidence);
   const day = selectDay(series, today);
-  let shoreDay = null;
-  if (shoreOk) {
-    const shoreSeries = seriesFor24(shore, gamma);
-    waveMath.integrateWaveState(shoreSeries);
-    shoreDay = selectDay(shoreSeries, today);
-  }
   return {
     point, gamma, series, day, currentIndex: currentIndex(day, now),
-    raw: json, stepMin: 15, horizon, shoreDay,
+    raw: json, stepMin: 15, horizon, shoreDay: null, nowcast: live,
   };
 }
 
 module.exports = {
-  DEFAULT_POINT, SHORE_POINT, API, gammaToGrid, bearingDelta, lerpAngle, computeTeff, seedTeff,
+  DEFAULT_POINT, MODELS, MODEL_PARAM, API, gammaToGrid, bearingDelta, lerpAngle, computeTeff, seedTeff,
   buildSeries, buildSeriesFrom, interpolate15, expandHourlyVector,
-  chicagoNow, selectDay, selectRange, currentIndex, buildUrl, buildDualUrl, fetchWind, fetchWindTwo,
-  parseTwoLocations, pointFromQuery, ingest, firstDaySlice,
+  chicagoNow, selectDay, selectRange, currentIndex, buildUrl, fetchWind,
+  selectModelPayload, attachConfidence, pointFromQuery, ingest, firstDaySlice,
+  waterTempFForDate, stabilityFactor, applyForcing,
 };

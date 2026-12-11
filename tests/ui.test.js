@@ -425,5 +425,219 @@ check('clamped: 8 ft -> 8 bars (never exceeds max)', () => { assert.strictEqual(
 check('negative -> 0 bars', () => { assert.strictEqual(ui.barsForAvg(-1), 0); });
 
 
+console.log('\n== [16] stage 8B confidence badge ==');
+check('null / empty / unknown level -> null', () => {
+  assert.strictEqual(ui.confidenceBadge(null), null);
+  assert.strictEqual(ui.confidenceBadge({}), null);
+  assert.strictEqual(ui.confidenceBadge({ level: 'nope' }), null);
+});
+check('high -> High badge; title carries model and speed spread', () => {
+  const b = ui.confidenceBadge({ level: 'high', model: 'HRRR', speedSpreadMph: 1.2, dirSpreadDeg: 8 });
+  assert.strictEqual(b.text, 'High');
+  assert.strictEqual(b.level, 'high');
+  assert.ok(b.title.includes('HRRR'), b.title);
+  assert.ok(b.title.includes('spread 1.2 mph'), b.title);
+});
+check('med / low map to Med / Low and pass the level through', () => {
+  const m = ui.confidenceBadge({ level: 'med', speedSpreadMph: 3, dirSpreadDeg: 30 });
+  const l = ui.confidenceBadge({ level: 'low', speedSpreadMph: 9, dirSpreadDeg: 70 });
+  assert.strictEqual(m.text, 'Med');
+  assert.strictEqual(m.level, 'med');
+  assert.strictEqual(l.text, 'Low');
+  assert.strictEqual(l.level, 'low');
+});
+check('missing spread/dir -> em dash, never NaN', () => {
+  const b = ui.confidenceBadge({ level: 'low' });
+  assert.ok(b.title.includes('—'), b.title);
+  assert.ok(!/NaN/.test(b.title), b.title);
+});
+
+
+console.log('\n== [17] stage 8C live pill ==');
+check('null nowcast or non-finite forecast -> null', () => {
+  assert.strictEqual(ui.livePill(null, 13), null);
+  assert.strictEqual(ui.livePill({ speedMph: 17 }, NaN), null);
+  assert.strictEqual(ui.livePill({ speedMph: 17 }, null), null);
+});
+check('live above forecast -> positive pill + NWS title', () => {
+  const p = ui.livePill({ speedMph: 17, dirDeg: 315, stationCount: 4, ageMinMax: 22 }, 13);
+  assert.ok(p.text.includes('Live 17 mph NW'), p.text);
+  assert.ok(p.text.includes('+4 vs forecast'), p.text);
+  assert.strictEqual(p.cls, 'live-pos');
+  assert.ok(p.title.includes('4 stations'), p.title);
+  assert.ok(p.title.includes('22 min'), p.title);
+});
+check('on forecast -> no delta, no class', () => {
+  const p = ui.livePill({ speedMph: 17, dirDeg: 315 }, 17);
+  assert.ok(p.text.includes('on forecast'), p.text);
+  assert.strictEqual(p.cls, '');
+});
+check('below forecast -> negative pill', () => {
+  const p = ui.livePill({ speedMph: 17, dirDeg: 315 }, 21);
+  assert.ok(p.text.includes('-4 vs forecast'), p.text);
+  assert.strictEqual(p.cls, 'live-neg');
+});
+check('dirDeg null -> no sector word, still renders', () => {
+  const p = ui.livePill({ speedMph: 17, dirDeg: null }, 17);
+  assert.ok(p.text.includes('Live 17 mph · '), p.text);
+  assert.ok(!/ (N|NE|E|SE|S|SW|W|NW) /.test(p.text), p.text);
+});
+
+
+console.log('\n== [18] stage 8D boat classes ==');
+check('deep-V thresholds are the baseline exactly', () => {
+  eq(ui.tierThresholds('deepv'), {
+    redHs: 3.5, redRoller: 5.8, amberHs: 2.5, amberRoller: 4.2,
+    yellowHs: 1.5, yellowRoller: 2.5, hlRed: ui.HL_RED,
+  });
+  eq(ui.tierThresholds(), ui.tierThresholds('deepv'));
+});
+check('tiller thresholds scale by 0.80', () => {
+  const t = ui.tierThresholds('tiller');
+  const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+  close(t.redHs, 2.8); close(t.redRoller, 4.64);
+  close(t.amberHs, 2.0); close(t.amberRoller, 3.36);
+  close(t.yellowHs, 1.2); close(t.yellowRoller, 2.0);
+  assert.strictEqual(t.hlRed, ui.HL_RED);
+});
+check('big water thresholds scale by 1.25', () => {
+  const t = ui.tierThresholds('bigwater');
+  const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+  close(t.redHs, 4.375); close(t.redRoller, 7.25);
+  close(t.amberHs, 3.125); close(t.amberRoller, 5.25);
+  close(t.yellowHs, 1.875); close(t.yellowRoller, 3.125);
+  assert.strictEqual(t.hlRed, ui.HL_RED);
+});
+check('same 2.2 ft sea tiers by class: tiller amber, deep-V yellow, big water yellow', () => {
+  const s = { maxHsFt: 2.2, rollerFt: 1, hlMax: 0 };
+  assert.strictEqual(ui.comfortTier(s, 'tiller').key, 'amber');
+  assert.strictEqual(ui.comfortTier(s, 'deepv').key, 'yellow');
+  assert.strictEqual(ui.comfortTier(s, 'bigwater').key, 'yellow');
+});
+check('3.0 ft sea: tiller red, deep-V amber', () => {
+  const s = { maxHsFt: 3.0, rollerFt: 1, hlMax: 0 };
+  assert.strictEqual(ui.comfortTier(s, 'tiller').key, 'red');
+  assert.strictEqual(ui.comfortTier(s, 'deepv').key, 'amber');
+});
+check('H/L 0.055 stays red for every class', () => {
+  for (const k of Object.keys(ui.BOAT_CLASSES)) {
+    assert.strictEqual(ui.comfortTier({ maxHsFt: 0.2, rollerFt: 0.2, hlMax: 0.055 }, k).key, 'red');
+  }
+});
+check('unknown class and missing second arg fall back to deep-V', () => {
+  eq(ui.tierThresholds('bogus'), ui.tierThresholds('deepv'));
+  const s = { maxHsFt: 3.0, rollerFt: 0, hlMax: 0 };
+  assert.strictEqual(ui.comfortTier(s, 'bogus').key, ui.comfortTier(s).key);
+  assert.strictEqual(ui.boatProfile('bogus').key, 'deepv');
+});
+check('monotonic per class: raising max or roller never lowers severity', () => {
+  const rank = { green: 0, yellow: 1, amber: 2, red: 3 };
+  for (const k of Object.keys(ui.BOAT_CLASSES)) {
+    const tier = (m, r) => rank[ui.comfortTier({ maxHsFt: m, rollerFt: r, hlMax: 0 }, k).key];
+    for (let m = 0; m <= 6.01; m += 0.1) {
+      for (let r = 0; r < 5; r += 0.1) {
+        assert.ok(tier(m + 0.1, r) >= tier(m, r), `${k} max ${m}->${m + 0.1} @ roller ${r}`);
+        assert.ok(tier(m, r + 0.1) >= tier(m, r), `${k} roller ${r}->${r + 0.1} @ max ${m}`);
+      }
+    }
+  }
+});
+
+
+console.log('\n== [19] stage 8D part 2 shelter line ==');
+check('empty / null -> null', () => {
+  assert.strictEqual(ui.shelterLine(null), null);
+  assert.strictEqual(ui.shelterLine(undefined), null);
+  assert.strictEqual(ui.shelterLine({}), null);
+  assert.strictEqual(ui.shelterLine({ bays: [], ramps: [] }), null);
+});
+check('three bays -> Calm: A · B · C', () => {
+  const l = ui.shelterLine({
+    bays: [{ name: 'A', hs: 0.4 }, { name: 'B', hs: 0.5 }, { name: 'C', hs: 0.6 }],
+    ramps: [],
+  });
+  assert.strictEqual(l.calmText, 'Calm: A · B · C');
+  assert.strictEqual(l.rampText, '');
+});
+check('ramp -> Launch: X 0.8 ft', () => {
+  const l = ui.shelterLine({ bays: [], ramps: [{ name: 'X', hs: 0.8 }] });
+  assert.strictEqual(l.rampText, 'Launch: X 0.8 ft');
+  assert.strictEqual(l.calmText, '');
+});
+check('title includes names and ft', () => {
+  const l = ui.shelterLine({
+    bays: [{ name: 'A', hs: 0.4 }], ramps: [{ name: 'X', hs: 0.8 }],
+  });
+  assert.ok(l.title.includes('A') && l.title.includes('X'), l.title);
+  assert.ok(l.title.includes('0.4 ft') && l.title.includes('0.8 ft'), l.title);
+});
+
+console.log('\n== [20] stage 8D best window ==');
+const bw = (date, hh, hs) => ({ time: `${date}T${hh}:00`, hs });
+check('clockHHMM is Chicago 24-hour, zero-padded', () => {
+  assert.strictEqual(ui.clockHHMM(Date.UTC(2026, 6, 15, 11, 0)), '06:00');
+  assert.strictEqual(ui.clockHHMM(NaN), '');
+});
+check('bestWindow picks the calmest 4 h daylight run', () => {
+  const entries = [
+    bw('2026-07-15', '02:00', 0.0),
+    bw('2026-07-15', '06:00', 0.5),
+    bw('2026-07-15', '07:00', 0.4),
+    bw('2026-07-15', '08:00', 0.3),
+    bw('2026-07-15', '09:00', 0.2),
+    bw('2026-07-15', '10:00', 2.0),
+    bw('2026-07-15', '11:00', 2.0),
+    bw('2026-07-15', '12:00', 2.0),
+    bw('2026-07-15', '13:00', 2.0),
+    bw('2026-07-16', '08:00', 2.5),
+    bw('2026-07-16', '09:00', 2.5),
+    bw('2026-07-16', '10:00', 2.5),
+    bw('2026-07-16', '11:00', 2.5),
+  ];
+  const sun = {
+    '2026-07-15': { rise: '05:30', set: '21:00' },
+    '2026-07-16': { rise: '05:31', set: '20:59' },
+  };
+  const b = ui.bestWindow(entries, sun, { windowHours: 4 });
+  assert.ok(b, 'expected a winner');
+  assert.strictEqual(b.date, '2026-07-15');
+  assert.strictEqual(b.start, '06:00');
+  assert.strictEqual(b.end, '09:00');
+  assert.strictEqual(b.endExclusive, '10:00');
+  assert.ok(Math.abs(b.meanHs - 0.35) < 1e-9, `mean ${b.meanHs}`);
+});
+check('bestWindow clamps the window end to sunset', () => {
+  const entries = [
+    bw('2026-07-15', '13:15', 0.2),
+    bw('2026-07-15', '14:15', 0.2),
+    bw('2026-07-15', '15:15', 0.2),
+    bw('2026-07-15', '16:15', 0.2),
+  ];
+  const sun = { '2026-07-15': { rise: '05:30', set: '16:28' } };
+  const b = ui.bestWindow(entries, sun, { windowHours: 4 });
+  assert.ok(b, 'expected a winner');
+  assert.strictEqual(b.endExclusive, '16:28');
+  assert.strictEqual(ui.bestWindowLine(b).text, 'Best: Wed 15 · 1–4 PM · 0.2 ft');
+});
+check('bestWindow returns null without daylight data', () => {
+  const sun = { '2026-07-15': { rise: '05:30', set: '21:00' } };
+  assert.strictEqual(ui.bestWindow([], sun, { windowHours: 4 }), null);
+  assert.strictEqual(ui.bestWindow([
+    bw('2026-07-15', '06:00', 0.1), bw('2026-07-15', '07:00', 0.1), bw('2026-07-15', '08:00', 0.1),
+  ], sun, { windowHours: 4 }), null);
+  assert.strictEqual(ui.bestWindow([
+    bw('2026-07-15', '06:00', 0.1), bw('2026-07-15', '07:00', 0.1),
+    bw('2026-07-15', '08:00', 0.1), bw('2026-07-15', '09:00', 0.1),
+  ], {}, { windowHours: 4 }), null);
+});
+check('bestWindowLine formats the span and day', () => {
+  const line = ui.bestWindowLine({ date: '2026-07-15', start: '06:00', endExclusive: '10:00', meanHs: 0.35 });
+  eq(line, {
+    text: 'Best: Wed 15 · 6–10 AM · 0.4 ft',
+    title: 'Calmest 4 h daylight window in the next 48 h',
+  });
+  assert.strictEqual(ui.bestWindowLine(null), null);
+});
+
 console.log(`\n${failures === 0 ? 'ALL TESTS PASSED' : failures + ' TEST(S) FAILED'}`);
 process.exit(failures === 0 ? 0 : 1);

@@ -103,6 +103,36 @@ header h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip:
                font-variant-numeric: tabular-nums; line-height: 1.2; }
 .wunit { color: #94a3b8; }
 .wdot { margin: 0 5px; color: #64748b; }
+#conf-badge { font-size: 10px; font-weight: 700; letter-spacing: .04em; padding: 1px 6px;
+              border-radius: 999px; text-transform: uppercase; vertical-align: 1px; }
+#conf-badge.conf-high { color: #34d399; background: rgba(52,211,153,.14); border: 1px solid rgba(52,211,153,.28); }
+#conf-badge.conf-med  { color: #fbbf24; background: rgba(251,191,36,.13); border: 1px solid rgba(251,191,36,.26); }
+#conf-badge.conf-low  { color: #fb7185; background: rgba(251,113,133,.13); border: 1px solid rgba(251,113,133,.26); }
+#conf-badge[hidden] { display: none; }
+#live-strip { display: flex; align-items: center; gap: 8px; padding: 3px 12px;
+              font-size: 11px; line-height: 1.3; color: #cbd5e1;
+              background: rgba(15,23,42,.62); border-bottom: 1px solid rgba(148,163,184,.14); }
+#live-strip[hidden] { display: none; }
+#shelter-strip { display: flex; align-items: center; gap: 10px; padding: 2px 12px; font-size: 11px;
+                 line-height: 1.3; color: #cbd5e1; background: rgba(15,23,42,.45);
+                 border-bottom: 1px solid rgba(148,163,184,.10); }
+#shelter-strip[hidden] { display: none; }
+#best-strip { padding: 2px 12px; font-size: 11px; line-height: 1.3; color: #c7d2fe;
+              background: rgba(30,41,59,.42); border-bottom: 1px solid rgba(148,163,184,.10); }
+#best-strip[hidden] { display: none; }
+#best-pill { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#calm-pill { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#ramp-pill { margin-left: auto; color: #a5b4fc; white-space: nowrap; }
+#live-pill { font-weight: 650; color: #e2e8f0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#live-pill[hidden] { display: none; }
+#live-pill.live-pos { color: #fbbf24; }
+#live-pill.live-neg { color: #60a5fa; }
+#live-note { margin-left: auto; color: #64748b; white-space: nowrap; }
+#boat-wrap { display: inline-flex; align-items: center; gap: 4px; color: #94a3b8; white-space: nowrap; }
+#boat-class { font-size: 10px; font-weight: 650; color: #e2e8f0; background: rgba(148,163,184,.14);
+              border: 1px solid rgba(148,163,184,.28); border-radius: 999px; padding: 1px 4px; max-width: 112px; }
+#live-pill { flex: 1 1 auto; min-width: 0; }
+#boat-wrap { margin-left: auto; }
 
 /* 6B.3: marine-glass refresh button. */
 /* Refresh: quiet 30px circle matching the chip row's scale — was a 48px box that
@@ -397,11 +427,27 @@ header h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip:
       </div>
       <div class="row">
         <div id="three" role="group" aria-label="Wind">
-          <b id="lake">17</b><span class="wunit"> mph</span><span class="wdot" aria-hidden="true">·</span>Gust <b id="gust">24</b><span class="wunit" id="gust-u"> mph</span>
+          <b id="lake">17</b><span class="wunit"> mph</span><span class="wdot" aria-hidden="true">·</span>Gust <b id="gust">24</b><span class="wunit" id="gust-u"> mph</span><span class="wdot" aria-hidden="true">·</span><span id="conf-badge" class="conf conf-low" title="Forecast confidence">—</span>
         </div>
       </div>
     </div>
   </header>
+  <div id="live-strip">
+    <span id="live-pill" hidden>—</span>
+    <label id="boat-wrap" for="boat-class">Boat
+      <select id="boat-class" aria-label="Boat class">
+        <option value="tiller">14–16 Tiller</option>
+        <option value="deepv" selected>17–19 Deep-V</option>
+        <option value="bigwater">20+ Big Water</option>
+      </select>
+    </label>
+    <span id="live-note"></span>
+  </div>
+  <div id="shelter-strip" hidden>
+    <span id="calm-pill">—</span>
+    <span id="ramp-pill">—</span>
+  </div>
+  <div id="best-strip" hidden><span id="best-pill">—</span></div>
   <div id="map">
     <div id="horizon" role="group" aria-label="Forecast horizon">
       <button id="h-24h" type="button" data-horizon="24h" aria-pressed="true">24 h</button>
@@ -505,11 +551,13 @@ header h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip:
       try {
         var tables = await load('src/tables.js');
         var wave = await load('src/wave-math.js');
+        var shelter = await load('src/shelter.js');
+        var nowcast = await load('src/nowcast.js');
         var wind = await load('src/wind.js');
         var sunTimes = await import('./src/sun-times.mjs');
         var ui = await load('src/ui.js');
         var render = await load('src/render.js');
-        await render.mount({ tables: tables, wave: wave, wind: wind, sunTimes: sunTimes, render: render, ui: ui });
+        await render.mount({ tables: tables, wave: wave, shelter: shelter, wind: wind, nowcast: nowcast, sunTimes: sunTimes, render: render, ui: ui });
       } catch (err) {
         console.error(err);
         var m = document.getElementById('note-msg');

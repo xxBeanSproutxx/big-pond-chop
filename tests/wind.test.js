@@ -11,11 +11,12 @@ const {
   gammaToGrid, computeTeff, seedTeff, interpolate15, buildSeriesFrom,
   expandHourlyVector, selectRange, buildUrl, bearingDelta,
   ingest, chicagoNow, currentIndex, firstDaySlice, selectDay,
-  DEFAULT_POINT, SHORE_POINT, buildDualUrl, parseTwoLocations,
+  selectModelPayload,
 } = require('../src/wind');
 const { computeFrame } = require('../src/render');
 
 const ROOT = path.join(__dirname, '..');
+const DATE = '2026-09-11';
 let failures = 0;
 function check(name, fn) {
   try { fn(); console.log(`  ok   ${name}`); }
@@ -171,31 +172,42 @@ check('buildUrl: default and 24h are 2 days, 7d is 7 days, 15d is 16 days', () =
   assert.strictEqual(buildUrl(1, 2), buildUrl(1, 2, '24h'));
 });
 
-console.log('\n== [1e-2] Stage 6A dual-location URL + index-keyed parse ==');
-check('buildDualUrl joins both coords, keeps forecast_days last', () => {
-  const u = buildDualUrl(DEFAULT_POINT, SHORE_POINT);
-  assert.ok(u.includes('latitude=46.22,46.13'), u);
-  assert.ok(u.includes('longitude=-93.657,-93.57'), u);
+console.log('\n== [1e-2] multi-model payload + selection ==');
+check('buildUrl requests the three models exactly once, forecast_days last', () => {
+  const u = buildUrl(1, 2);
+  assert.strictEqual(u.split('models=gfs_hrrr,gfs_seamless,ecmwf_ifs025').length - 1, 1, u);
   assert.ok(u.endsWith('forecast_days=2'), u);
-  assert.ok(buildDualUrl(DEFAULT_POINT, SHORE_POINT, '7d').endsWith('forecast_days=7'));
-  assert.ok(buildDualUrl(DEFAULT_POINT, SHORE_POINT, '15d').endsWith('forecast_days=16'));
-  assert.strictEqual(buildUrl(1, 2), buildUrl(1, 2, '24h'), 'single-location URL unchanged');
 });
-check('parseTwoLocations keys lake=index 0, shore=index 1 (no location_id on 0)', () => {
-  const live = [
-    { latitude: 46.21358, longitude: -93.64418, minutely_15: { time: ['t'] } },
-    { latitude: 46.104504, longitude: -93.57359, location_id: 1, minutely_15: { time: ['t'] } },
-  ];
-  const r = parseTwoLocations(live);
-  assert.strictEqual(r.lake, live[0]);
-  assert.strictEqual(r.shore, live[1]);
-  assert.ok(!('location_id' in r.lake), 'index 0 has no location_id');
-  assert.strictEqual(r.shore.location_id, 1);
+check('selectModelPayload flattens and selects HRRR; med confidence with 3 models', () => {
+  const r = selectModelPayload(synthModels(DATE));
+  const m = r.payload.minutely_15;
+  assert.ok(Array.isArray(m.wind_speed_10m), 'flat speed key');
+  assert.ok(!('wind_speed_10m_gfs_hrrr' in m), 'suffixed key gone');
+  assert.strictEqual(m.wind_speed_10m[0], 10, 'HRRR selected');
+  assert.strictEqual(r.confidence.minutely_15[0].level, 'med');
+  assert.strictEqual(r.confidence.minutely_15[0].models, 3);
+  assert.strictEqual(r.confidence.minutely_15[0].speedSpreadMph, 4);
 });
-check('parseTwoLocations rejects non-array and short arrays', () => {
-  assert.deepStrictEqual(parseTwoLocations({ hourly: {} }), { lake: null, shore: null });
-  assert.deepStrictEqual(parseTwoLocations([{ a: 1 }]), { lake: null, shore: null });
-  assert.deepStrictEqual(parseTwoLocations(null), { lake: null, shore: null });
+check('HRRR null from frame 40: fallback blend, feathered near hrrrLast', () => {
+  const p = synthModels(DATE);
+  p.minutely_15.wind_speed_10m_gfs_hrrr = p.minutely_15.wind_speed_10m_gfs_hrrr.map(() => null);
+  const r = selectModelPayload(p);
+  assert.strictEqual(r.confidence.minutely_15[40].model, 'BLEND');
+  assert.ok(Math.abs(r.payload.minutely_15.wind_speed_10m[40] - 11.4) < 1e-9, '65/35 blend');
+  assert.strictEqual(r.confidence.minutely_15[30].model, 'BLEND');
+  const v = r.payload.minutely_15.wind_speed_10m[30];
+  assert.ok(v > 10 && v < 11.4, `feather value ${v}`);
+});
+check('all models agree -> high confidence', () => {
+  const p = synthModels(DATE);
+  p.minutely_15.wind_speed_10m_ecmwf_ifs025 = p.minutely_15.wind_speed_10m_ecmwf_ifs025.map(() => 10);
+  assert.strictEqual(selectModelPayload(p).confidence.minutely_15[0].level, 'high');
+});
+check('legacy plain-key payload is untouched with null confidence', () => {
+  const p = synthMinutely(DATE);
+  const r = selectModelPayload(p);
+  assert.strictEqual(r.payload.minutely_15.wind_speed_10m, p.minutely_15.wind_speed_10m);
+  assert.strictEqual(r.confidence.minutely_15, null);
 });
 
 console.log('\n== [1f] selectRange window ==');
@@ -263,9 +275,33 @@ function synthHourly(date) {
   }
   return { hourly: { time, wind_speed_10m: sp, wind_direction_10m: dr, wind_gusts_10m: gu } };
 }
+// Multi-model fixture: HRRR/GFS/ECMWF speeds 10/10/14, dirs all 315.
+function synthModels(date) {
+  const time = [];
+  const sp = { hrrr: [], gfs: [], ecmwf: [] };
+  const dr = { hrrr: [], gfs: [], ecmwf: [] };
+  const gu = { hrrr: [], gfs: [], ecmwf: [] };
+  const tp = { hrrr: [], gfs: [], ecmwf: [] };
+  for (let i = 0; i < 96; i++) {
+    const h = Math.floor(i / 4), m = (i % 4) * 15;
+    time.push(`${date}T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`);
+    sp.hrrr.push(10); sp.gfs.push(10); sp.ecmwf.push(14);
+    dr.hrrr.push(315); dr.gfs.push(315); dr.ecmwf.push(315);
+    gu.hrrr.push(18); gu.gfs.push(18); gu.ecmwf.push(18);
+    tp.hrrr.push(60); tp.gfs.push(60); tp.ecmwf.push(60);
+  }
+  const m = { time };
+  for (const k of ['hrrr', 'gfs', 'ecmwf']) {
+    const suffix = { hrrr: '_gfs_hrrr', gfs: '_gfs_seamless', ecmwf: '_ecmwf_ifs025' }[k];
+    m['wind_speed_10m' + suffix] = sp[k];
+    m['wind_direction_10m' + suffix] = dr[k];
+    m['wind_gusts_10m' + suffix] = gu[k];
+    m['temperature_2m' + suffix] = tp[k];
+  }
+  return { minutely_15: m };
+}
 
 (async function main() {
-  const DATE = '2026-09-11';
   const at1712 = new Date(Date.UTC(2026, 8, 11, 22, 12)); // 17:12 CDT
   const at1752 = new Date(Date.UTC(2026, 8, 11, 22, 52)); // 17:52 CDT
 
@@ -361,73 +397,48 @@ function synthHourly(date) {
     assert.deepStrictEqual(firstDay.map((e) => e.time), ref.map((e) => e.time));
   });
 
-  console.log('\n== [3d] Stage 6A dual-location ingest: shoreDay, fail-open, one fetch ==');
-  function synthTwo(date) {
-    const lake = synthMinutely(date);
-    const shore = synthMinutely(date);
-    shore.location_id = 1;
-    shore.minutely_15.wind_speed_10m = shore.minutely_15.wind_speed_10m.map((v) => v + 5);
-    return [lake, shore];
-  }
-
-  const dual = await ingest({ json: synthTwo(DATE), gamma: meta.gamma_deg, now: at1712 });
-  console.log(`  dual: day ${dual.day.length}, shoreDay ${dual.shoreDay.length}, ` +
-    `lake cur ${dual.day[dual.currentIndex].speedMph.toFixed(2)} mph, ` +
-    `shore cur ${dual.shoreDay[dual.currentIndex].speedMph.toFixed(2)} mph`);
-  check('shoreDay matches day length and timestamps on a synthetic dual payload', () => {
-    assert.strictEqual(dual.shoreDay.length, dual.day.length);
-    for (let i = 0; i < dual.day.length; i++) {
-      assert.strictEqual(dual.shoreDay[i].time, dual.day[i].time, `time[${i}]`);
-    }
-    assert.ok(dual.shoreDay[0].speedMph > dual.day[0].speedMph, 'shore fixture is distinct');
-  });
-  check('shoreDay shares the exact entry shape (buildSeriesFrom path)', () => {
-    const keys = Object.keys(dual.day[0]).sort().join(',');
-    assert.strictEqual(Object.keys(dual.shoreDay[0]).sort().join(','), keys);
-  });
-
-  const dual7 = await ingest({ json: [synth8(DATE), synth8(DATE)], gamma: meta.gamma_deg, now: at1712, horizon: '7d' });
-  console.log(`  dual 7d: day ${dual7.day.length}, shoreDay ${dual7.shoreDay.length}`);
-  check("'7d' shoreDay also matches the 672-frame window", () => {
-    assert.strictEqual(dual7.shoreDay.length, dual7.day.length);
-    assert.strictEqual(dual7.shoreDay[671].time, dual7.day[671].time);
-  });
-
-  const bad1 = await ingest({ json: synthMinutely(DATE), gamma: meta.gamma_deg, now: at1712 });
-  const bad2 = await ingest({ json: [synthMinutely(DATE)], gamma: meta.gamma_deg, now: at1712 });
-  const allNull = synthMinutely(DATE);
-  allNull.minutely_15.wind_speed_10m = allNull.minutely_15.wind_speed_10m.map(() => null);
-  const bad3 = await ingest({ json: [synthMinutely(DATE), allNull], gamma: meta.gamma_deg, now: at1712 });
-  check('malformed/one-location/no-shore-speed payloads -> shoreDay null, no throw', () => {
-    assert.strictEqual(bad1.shoreDay, null, 'object not array');
-    assert.strictEqual(bad2.shoreDay, null, 'array of 1');
-    assert.strictEqual(bad3.shoreDay, null, 'shore wind_speed_10m all null');
-    assert.strictEqual(bad1.day.length, 96, 'lake path unaffected');
-  });
-
+  console.log('\n== [3d] single-location multi-model ingest: 96 frames, shoreDay null ==');
   const realFetch = global.fetch;
   let calls = 0, seenUrl = null;
   global.fetch = async (url) => {
     calls++; seenUrl = url;
-    return { ok: true, json: async () => synthTwo(DATE) };
+    return { ok: true, json: async () => synthModels(DATE) };
   };
   try {
-    const net = await ingest({ gamma: meta.gamma_deg, now: at1712 });
-    check('ingest hits the network exactly once with both coordinates in the URL', () => {
+    const net = await ingest({ gamma: meta.gamma_deg, now: at1712, nowcast: false });
+    check('one fetch, single coords (no comma), models list, 96 frames, shoreDay null', () => {
       assert.strictEqual(calls, 1, `fetch calls ${calls}`);
-      assert.ok(seenUrl.includes('latitude=46.22,46.13'), seenUrl);
-      assert.ok(seenUrl.includes('longitude=-93.657,-93.57'), seenUrl);
-      assert.ok(net.shoreDay && net.shoreDay.length === 96, 'shore parsed from the same response');
+      assert.strictEqual(seenUrl.split('latitude=46.22').length - 1, 1, seenUrl);
+      assert.ok(!seenUrl.includes('latitude=46.22,'), seenUrl);
+      assert.strictEqual(seenUrl.split('longitude=-93.657').length - 1, 1, seenUrl);
+      assert.ok(!seenUrl.includes('longitude=-93.657,'), seenUrl);
+      assert.ok(seenUrl.includes('models=gfs_hrrr,gfs_seamless,ecmwf_ifs025'), seenUrl);
+      assert.strictEqual(net.day.length, 96);
+      assert.strictEqual(net.shoreDay, null);
     });
   } finally {
     global.fetch = realFetch;
+  }
+
+  console.log('\n== [3e] nowcast bias wiring (synthetic, nowcastData) ==');
+  {
+    const liveObs = { speedMph: 25, dirDeg: 315 };
+    const biased = await ingest({
+      json: synthMinutely(DATE), gamma: meta.gamma_deg,
+      now: at1712, nowcast: true, nowcastData: liveObs,
+    });
+    check('nowcast object is passed through and current frame carries a positive bias', () => {
+      assert.strictEqual(biased.nowcast, liveObs);
+      const cur = biased.day[currentIndex(biased.day, at1712)];
+      assert.ok(cur.nowcastBiasMph > 0, `bias ${cur.nowcastBiasMph}`);
+    });
   }
 
   console.log('\n== [4] live Open-Meteo ingest + 96-frame field table ==');
   const tables = decodeTables(fs.readFileSync(path.join(ROOT, 'public', 'tables.v1.bin')));
   let live;
   try {
-    live = await ingest({ gamma: meta.gamma_deg });
+    live = await ingest({ gamma: meta.gamma_deg, nowcast: false });
   } catch (e) {
     console.log(`  FAIL live ingest: ${e.message}`);
     failures++;
