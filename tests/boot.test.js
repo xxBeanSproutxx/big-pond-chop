@@ -84,8 +84,8 @@ check('sw.js SHELL includes public/ramps.v1.json', () => {
   assert(sw.includes("'./public/ramps.v1.json'"), "SHELL is missing './public/ramps.v1.json'");
 });
 
-check('sw.js CACHE_NAME is bpc-cache-v39', () => {
-  assert(/const CACHE_NAME = 'bpc-cache-v39'/.test(sw), 'CACHE_NAME is not bpc-cache-v39');
+check('sw.js CACHE_NAME is bpc-cache-v40', () => {
+  assert(/const CACHE_NAME = 'bpc-cache-v40'/.test(sw), 'CACHE_NAME is not bpc-cache-v40');
 });
 
 if (failures) {
