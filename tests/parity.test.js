@@ -10,6 +10,7 @@ const {
 } = require('../src/tables');
 const {
   waveCore, spm, dispersionExact, dispersionFast, tanhLUT, tanhExact, G, FT,
+  durationLimitedFetch,
 } = require('../src/wave-math');
 
 const ROOT = path.join(__dirname, '..');
@@ -127,13 +128,15 @@ check('SPM shallow -> deep within 1.2% for F~ in [100,1000] at deep water', () =
   console.log(`       worst relative deviation over F~=[100,1000]: ${(worst * 100).toFixed(4)}%`);
   assert.ok(worst <= 0.012, `shallow/deep deviation ${worst}`);
 });
-check('duration identity Hs(F_dur=U_A*t) == Hs(t)', () => {
+check('SPM duration identity Hs(F=F_eq,t) == Hs(F=F_eq,t=inf)', () => {
   const U_A = 0.71 * Math.pow(U_MPS, 1.23);
   const t_s = 3 * 3600;
-  const a = spm(U_MPS, U_A * t_s, 100, t_s, tanhExact);
-  const b = spm(U_MPS, U_A * t_s, 100, 100 * 3600, tanhExact);
-  assert.ok(Math.abs(a.Hs_m - b.Hs_m) < 1e-12);
-  assert.ok(Math.abs(a.T_s - b.T_s) < 1e-12);
+  const F_eq = durationLimitedFetch(U_A, t_s);
+  const a = spm(U_MPS, F_eq * 2, 100, t_s, tanhExact);
+  const b = spm(U_MPS, F_eq, 100, 1e9, tanhExact);
+  console.log(`       F_eq(U_A=${U_A.toFixed(2)}, t=${t_s}s) = ${(F_eq / 1000).toFixed(3)} km`);
+  assert.ok(Math.abs(a.Hs_m - b.Hs_m) < 1e-9);
+  assert.ok(Math.abs(a.T_s - b.T_s) < 1e-9);
 });
 check('LUT tanh wave result vs exact Math.tanh <= 1e-5 m', () => {
   let worst = 0;

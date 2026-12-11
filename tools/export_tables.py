@@ -90,7 +90,11 @@ def log_mask_receipt(lab, n_lab, sizes, keep, bd):
 
 
 def build_bathy(sent, depth):
-    """100 m min-depth downsample, sentinel-aware. Returns (depth_ft, land)."""
+    """100 m median-depth downsample, sentinel-aware. Returns (depth_ft, land).
+
+    Median, not min: a single shallow 5 m pixel must not bias a 100 m cell; the
+    median is the wave-physics depth the fetch/path tables are built from.
+    """
     h, w = depth.shape
     assert h == BATHY_ROWS * 20 and w <= BATHY_COLS * 20
     pad = BATHY_COLS * 20 - w
@@ -102,7 +106,7 @@ def build_bathy(sent, depth):
     import warnings
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        out = np.nanmin(bd, axis=(1, 3)).astype(np.float32)
+        out = np.nanmedian(bd, axis=(1, 3)).astype(np.float32)
     del bd
     land = ~np.isfinite(out)
     out[land] = 0.0
@@ -142,6 +146,7 @@ def build_fetch(bd, land):
         wd = di * DIR_STEP
         facc = np.zeros((FETCH_ROWS, FETCH_COLS), np.float64)
         dacc = np.zeros((FETCH_ROWS, FETCH_COLS), np.float64)
+        wacc = np.zeros((FETCH_ROWS, FETCH_COLS), np.float64)
         nacc = np.zeros((FETCH_ROWS, FETCH_COLS), np.int32)
         for weight, delta in zip(wts, SUB):
             th = math.radians(wd + delta)
@@ -160,17 +165,21 @@ def build_fetch(bd, land):
                 inb = (xi >= 0) & (xi < w) & (yi >= 0) & (yi < h)
                 xc = np.clip(xi, 0, w - 1).astype(np.intp)
                 yc = np.clip(yi, 0, h - 1).astype(np.intp)
-                ok = inb & water[yc, xc]
+                ok = inb & water[yc, xc] & (bd[yc, xc] >= 1.0)
                 step = alive & ok
                 ff[step] += 100.0
                 dd[step] += bd[yc[step], xc[step]]
                 nn[step] += 1
                 alive = alive & ok
             facc += weight * ff
-            dacc += weight * np.where(nn > 0, dd / np.maximum(nn, 1), 0.0)
+            valid = nn > 0
+            dacc += weight * np.where(valid, dd / np.maximum(nn, 1), 0.0)
+            wacc += weight * valid
             nacc += nn
         feff = facc / wsum
-        deff = dacc / wsum
+        # Path depth divides by the weight of rays that actually travelled: a
+        # bearing that dies on land contributes no depth, only missed fetch.
+        deff = np.divide(dacc, wacc, out=np.zeros_like(dacc), where=wacc > 0)
         invalid = nacc == 0
         fu = np.rint(feff / 10.0)
         np.clip(fu, 0, LAND_U16 - 1, out=fu)

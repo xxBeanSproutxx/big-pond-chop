@@ -102,6 +102,12 @@ check('computeFrame roller at lake-max uses the same definition', () => {
   assert.ok(Math.abs(f.rollerFt - hmaxFt(f.afterKs[f.maxIdx], d)) < 1e-12);
   console.log(`       lake-max Hs ${f.maxHs.toFixed(3)} ft, Hmax ${f.rollerFt.toFixed(3)} ft, H/L ${f.hlMax.toFixed(4)}`);
 });
+check('computeFrame lake-wide hlMax is a bounded 99th-percentile steepness', () => {
+  const f = computeFrame(tables, { speedMph: 30, dirTrueDeg: 315, tEffH: 8 }, { gamma: -0.474 });
+  assert.ok(Number.isFinite(f.hlMax), `hlMax ${f.hlMax}`);
+  assert.ok(f.hlMax >= 0 && f.hlMax <= 0.2, `hlMax out of [0,0.2]: ${f.hlMax}`);
+  console.log(`       lake-wide H/L 99th pct ${f.hlMax.toFixed(4)} (<= 0.2)`);
+});
 
 console.log('\n== [4] stage-3 basemap + page stats ==');
 check('basemap is muted + keyless (no watermarked provider)', () => {

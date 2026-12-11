@@ -250,9 +250,9 @@ function comfortTier(stats) {
   const maxHs = Number(s.maxHsFt), roller = Number(s.rollerFt), hl = Number(s.hlMax);
   const at = (v, t) => Number.isFinite(v) && v >= t;
   let key = 'green';
-  if (at(maxHs, 5.0) || at(roller, 4.0) || at(hl, HL_RED)) key = 'red';
-  else if (at(maxHs, 3.5) || at(roller, 2.5)) key = 'amber';
-  else if (at(maxHs, 2.0) || at(roller, 1.5)) key = 'yellow';
+  if (at(maxHs, 3.5) || at(roller, 5.8) || at(hl, HL_RED)) key = 'red';
+  else if (at(maxHs, 2.5) || at(roller, 4.2)) key = 'amber';
+  else if (at(maxHs, 1.5) || at(roller, 2.5)) key = 'yellow';
   if (key === 'green') {
     const windMph = Number(s.windMph);
     if ((Number.isFinite(maxHs) && maxHs < CALM_HS_FT) ||

@@ -236,8 +236,10 @@ function computeFrame(tables, entry, opts = {}) {
   const capped = opts.out || new Float64Array(BATHY_CELLS);
   const afterKs = opts.outAfterKs || new Float64Array(BATHY_CELLS);
   const ts = opts.outTs || new Float64Array(BATHY_CELLS);
-  waveMath.computeField(tables, entry.speedMph, entry.dirTrueDeg, capped, {
-    blend: true, t_eff_s: entry.tEffH * 3600, gamma, outAfterKs: afterKs, outTs: ts,
+  const windMph = entry.waveWindMph != null ? entry.waveWindMph : entry.speedMph;
+  const windDir = entry.waveDirDeg != null ? entry.waveDirDeg : entry.dirTrueDeg;
+  waveMath.computeField(tables, windMph, windDir, capped, {
+    blend: true, t_eff_s: entry.waveWindMph != null ? Infinity : entry.tEffH * 3600, gamma, outAfterKs: afterKs, outTs: ts,
   });
   let maxIdx = 0, maxHs = 0;
   for (let i = 0; i < capped.length; i++) {
@@ -245,8 +247,8 @@ function computeFrame(tables, entry, opts = {}) {
   }
   const depthMax = tables.depth[maxIdx] * 0.25;
   const rollerFt = hmaxFt(afterKs[maxIdx], depthMax);
-  const L_m = (waveMath.dispersionFast(ts[maxIdx], depthMax * waveMath.FT)).L_m;
-  return { capped, afterKs, ts, maxHs, maxIdx, rollerFt, hlMax: (afterKs[maxIdx] * waveMath.FT) / L_m };
+  const hlMax = waveMath.lakeMaxSteepness(afterKs, ts, tables.depth);
+  return { capped, afterKs, ts, maxHs, maxIdx, rollerFt, hlMax };
 }
 
 // ---- colour scale (land transparent, calm water opaque navy) ----

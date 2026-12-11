@@ -3,6 +3,8 @@
 // Open-Meteo hourly (fallback) + minutely_15 (native), one lake-wide point, mph,
 // America/Chicago, past_days=1, forecast_days=2.
 
+const waveMath = require('./wave-math');
+
 const DEFAULT_POINT = { lat: 46.22, lon: -93.657 };
 // Stage 6A: fixed shore sample (South Harbor Township / Isle MN, on land).
 const SHORE_POINT = { lat: 46.13, lon: -93.57 };
@@ -393,8 +395,14 @@ async function ingest(opts = {}) {
     // hourly-expanded beyond) — the horizon only chooses how much we slice.
     const wideDays = horizon === '15d' ? 15 : 7;
     const series = seriesFor7d(json, gamma, today);
+    waveMath.integrateWaveState(series); // once, over the final assembled series
     const day = selectRange(series, today, wideDays);
-    const shoreDay = shoreOk ? selectRange(seriesFor7d(shore, gamma, today), today, wideDays) : null;
+    let shoreDay = null;
+    if (shoreOk) {
+      const shoreSeries = seriesFor7d(shore, gamma, today);
+      waveMath.integrateWaveState(shoreSeries);
+      shoreDay = selectRange(shoreSeries, today, wideDays);
+    }
     return {
       point, gamma, series, day, currentIndex: currentIndex(day, now),
       raw: json, stepMin: 15, horizon, shoreDay,
@@ -402,8 +410,14 @@ async function ingest(opts = {}) {
   }
 
   const series = seriesFor24(json, gamma);
+  waveMath.integrateWaveState(series); // once, over the final assembled series
   const day = selectDay(series, today);
-  const shoreDay = shoreOk ? selectDay(seriesFor24(shore, gamma), today) : null;
+  let shoreDay = null;
+  if (shoreOk) {
+    const shoreSeries = seriesFor24(shore, gamma);
+    waveMath.integrateWaveState(shoreSeries);
+    shoreDay = selectDay(shoreSeries, today);
+  }
   return {
     point, gamma, series, day, currentIndex: currentIndex(day, now),
     raw: json, stepMin: 15, horizon, shoreDay,

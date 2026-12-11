@@ -206,12 +206,13 @@ check('calm (< 3 mph) -> Calm with null arrow', () => {
 
 console.log('\n== [8] stage-4b comfortTier ==');
 check('locked boundaries (first match wins)', () => {
-  assert.strictEqual(ui.comfortTier({ maxHsFt: 1, rollerFt: 4.0, hlMax: 0.01 }).key, 'red');
-  assert.strictEqual(ui.comfortTier({ maxHsFt: 3.4, rollerFt: 3.9, hlMax: 0.01 }).key, 'amber');
-  assert.strictEqual(ui.comfortTier({ maxHsFt: 3.5, rollerFt: 1, hlMax: 0.01 }).key, 'amber');
-  assert.strictEqual(ui.comfortTier({ maxHsFt: 2.0, rollerFt: 0.5, hlMax: 0.01 }).key, 'yellow');
-  assert.strictEqual(ui.comfortTier({ maxHsFt: 0.5, rollerFt: 1.5, hlMax: 0.01 }).key, 'yellow');
-  assert.strictEqual(ui.comfortTier({ maxHsFt: 1.99, rollerFt: 1.49, hlMax: 0.01 }).key, 'green');
+  assert.strictEqual(ui.comfortTier({ maxHsFt: 3.5, rollerFt: 0, hlMax: 0.01 }).key, 'red');
+  assert.strictEqual(ui.comfortTier({ maxHsFt: 1, rollerFt: 5.8, hlMax: 0.01 }).key, 'red');
+  assert.strictEqual(ui.comfortTier({ maxHsFt: 3.4, rollerFt: 4.2, hlMax: 0.01 }).key, 'amber');
+  assert.strictEqual(ui.comfortTier({ maxHsFt: 2.5, rollerFt: 0, hlMax: 0.01 }).key, 'amber');
+  assert.strictEqual(ui.comfortTier({ maxHsFt: 1.5, rollerFt: 0, hlMax: 0.01 }).key, 'yellow');
+  assert.strictEqual(ui.comfortTier({ maxHsFt: 0.5, rollerFt: 2.5, hlMax: 0.01 }).key, 'yellow');
+  assert.strictEqual(ui.comfortTier({ maxHsFt: 1.49, rollerFt: 2.49, hlMax: 0.01 }).key, 'green');
 });
 check('H/L 0.055 alone is red even with tiny waves', () => {
   const t = ui.comfortTier({ maxHsFt: 0.2, rollerFt: 0.2, hlMax: 0.055 });
@@ -221,8 +222,8 @@ check('H/L 0.055 alone is red even with tiny waves', () => {
 });
 check('labels are exact', () => {
   assert.strictEqual(ui.comfortTier({ maxHsFt: 6, rollerFt: 6, hlMax: 0.1 }).label, 'Dangerous · Stay Home');
-  assert.strictEqual(ui.comfortTier({ maxHsFt: 4, rollerFt: 0, hlMax: 0 }).label, 'Heavy Rollers');
-  assert.strictEqual(ui.comfortTier({ maxHsFt: 2.5, rollerFt: 0, hlMax: 0 }).label, 'Walleye Chop');
+  assert.strictEqual(ui.comfortTier({ maxHsFt: 3.0, rollerFt: 0, hlMax: 0 }).label, 'Heavy Rollers');
+  assert.strictEqual(ui.comfortTier({ maxHsFt: 2.0, rollerFt: 0, hlMax: 0 }).label, 'Walleye Chop');
   assert.strictEqual(ui.comfortTier({ maxHsFt: 0.5, rollerFt: 0.5, hlMax: 0 }).label, 'Fishable · Light Chop');
 });
 check('missing / NaN inputs never throw or return undefined', () => {
@@ -338,7 +339,7 @@ check('calm tier relabels only a green sea under 0.5 ft or under 4 mph', () => {
   // precedence unchanged: rough keys never read "Calm · Flat", even in calm wind
   assert.strictEqual(ui.comfortTier({ maxHsFt: 5, rollerFt: 0, hlMax: 0, windMph: 2 }).label,
     'Dangerous · Stay Home');
-  assert.strictEqual(ui.comfortTier({ maxHsFt: 3.5, rollerFt: 0, hlMax: 0, windMph: 2 }).label,
+  assert.strictEqual(ui.comfortTier({ maxHsFt: 3.0, rollerFt: 0, hlMax: 0, windMph: 2 }).label,
     'Heavy Rollers');
   assert.strictEqual(ui.comfortTier({ maxHsFt: 2.0, rollerFt: 0, hlMax: 0, windMph: 2 }).label,
     'Walleye Chop');
