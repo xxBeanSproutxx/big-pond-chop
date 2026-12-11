@@ -11,7 +11,7 @@ const {
   gammaToGrid, computeTeff, seedTeff, interpolate15, buildSeriesFrom,
   expandHourlyVector, selectRange, buildUrl, bearingDelta,
   ingest, chicagoNow, currentIndex, firstDaySlice, selectDay,
-  selectModelPayload,
+  selectModelPayload, coarseRoughness, attachModelWaveState,
 } = require('../src/wind');
 const { computeFrame } = require('../src/render');
 
@@ -208,6 +208,64 @@ check('legacy plain-key payload is untouched with null confidence', () => {
   const r = selectModelPayload(p);
   assert.strictEqual(r.payload.minutely_15.wind_speed_10m, p.minutely_15.wind_speed_10m);
   assert.strictEqual(r.confidence.minutely_15, null);
+});
+
+console.log('\n== [1e-3] stage 8F: coarse roughness + per-model wind ==');
+check('coarseRoughness clamps to [1.15, 1.60]', () => {
+  assert.strictEqual(coarseRoughness(0), 1);
+  assert.ok(Math.abs(coarseRoughness(4) - 1.254) < 1e-9, `${coarseRoughness(4)}`);
+  assert.ok(Math.abs(coarseRoughness(14) - 1.514) < 1e-9, `${coarseRoughness(14)}`);
+  assert.strictEqual(coarseRoughness(60), 1.6);
+});
+check('modelWind: ECMWF full correction, GFS half only when HRRR is absent', () => {
+  const time = ['2026-12-11T00:00', '2026-12-11T00:15', '2026-12-11T00:30'];
+  const fld = (hrrr, gfs, ecmwf, dir) => ({
+    wind_speed_10m_gfs_hrrr: hrrr,
+    wind_speed_10m_gfs_seamless: gfs,
+    wind_speed_10m_ecmwf_ifs025: ecmwf,
+    wind_direction_10m_gfs_hrrr: dir,
+    wind_direction_10m_gfs_seamless: dir,
+    wind_direction_10m_ecmwf_ifs025: dir,
+    wind_gusts_10m_gfs_hrrr: [25, 25, null],
+    wind_gusts_10m_gfs_seamless: [25, 25, 25],
+    wind_gusts_10m_ecmwf_ifs025: [12, 12, 12],
+    temperature_2m_gfs_hrrr: [30, 30, null],
+    temperature_2m_gfs_seamless: [30, 30, 30],
+    temperature_2m_ecmwf_ifs025: [30, 30, 30],
+  });
+  const block = { time, ...fld([20, 20, null], [20, 20, 18], [10, 10, 10], [315, 315, 315]) };
+  const conf = selectModelPayload({ minutely_15: block }).confidence.minutely_15;
+  assert.strictEqual(conf[0].modelWind.gfs.speed, 20, 'HRRR present -> GFS untouched');
+  assert.ok(conf[0].modelWind.ecmwf.speed > 14 && conf[0].modelWind.ecmwf.speed < 15,
+    `ecmwf ${conf[0].modelWind.ecmwf.speed}`);
+  // Frame 2: HRRR absent, GFS 18 -> half correction 23.4 (full would be 28.8).
+  assert.ok(conf[2].modelWind.gfs.speed > 20 && conf[2].modelWind.gfs.speed < 24,
+    `gfs ${conf[2].modelWind.gfs.speed}`);
+  assert.ok(conf[2].modelWind.ecmwf.speed > 14, `ecmwf ${conf[2].modelWind.ecmwf.speed}`);
+  assert.strictEqual(conf[2].modelWind.hrrr.speed, null, 'missing speed preserved as null');
+});
+check('attachModelWaveState fills modelWave; missing model does not throw', () => {
+  const s = [];
+  for (let i = 0; i < 4; i++) {
+    s.push({
+      time: `2026-12-11T00:${String(i * 15).padStart(2, '0')}`,
+      speedMph: 20, gustMph: 25, tempF: 30, dirTrueDeg: 315, bearingGrid: 315, tEffH: 1,
+      confidence: {
+        level: 'med',
+        modelWind: {
+          hrrr: { label: 'HRRR', speed: 20, dir: 315, gust: 25, temp: 30 },
+          gfs: { label: 'GFS', speed: 22, dir: 315, gust: 27, temp: 30 },
+        },
+      },
+    });
+  }
+  attachModelWaveState(s, { waterTempF: 40 });
+  for (const e of s) {
+    assert.ok(Number.isFinite(e.confidence.modelWave.hrrr.waveWindMph), 'hrrr waveWind');
+    assert.ok(Number.isFinite(e.confidence.modelWave.hrrr.waveDirDeg), 'hrrr waveDir');
+    assert.ok(Number.isFinite(e.confidence.modelWave.gfs.waveWindMph), 'gfs waveWind');
+    assert.ok(!e.confidence.modelWave.ecmwf, 'absent model skipped');
+  }
 });
 
 console.log('\n== [1f] selectRange window ==');

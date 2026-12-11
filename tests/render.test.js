@@ -7,7 +7,7 @@ const path = require('path');
 const { decodeTables, BATHY_ROWS, BATHY_COLS } = require('../src/tables');
 const { waveCore, blendFetch, FT } = require('../src/wave-math');
 const {
-  gridToLonlat, lonlatToGrid, gatherRaster, hmaxFt, computeFrame, paintRaster,
+  gridToLonlat, lonlatToGrid, gatherRaster, hmaxFt, computeFrame, waveConfidenceForFrame, paintRaster,
   TILE_URL, TILE_ATTRIBUTION, TILE_MAX_ZOOM, OVERLAY_OPACITY, PLAY_INTERVAL_MS,
   FRAME_MINUTES, targetWidth, landMaskRaster, smoothRaster,
   cacheKey, frameBytes, createFrameCache,
@@ -601,6 +601,51 @@ check('#best-strip exists, starts hidden, sits after #shelter-strip and before #
   const iMap = html.indexOf('<div id="map">');
   assert.ok(iShelter >= 0 && iShelter < iBest && iBest < iMap,
     '#best-strip must sit after #shelter-strip and before <div id="map">');
+});
+
+console.log('\n== [18] stage 8F wave-height confidence ==');
+check('markup carries the tappable badge + toast', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  assert.ok(html.includes('id="conf-pop"'), 'missing #conf-pop');
+  const tag = /<span id="conf-badge"[^>]*>/.exec(html);
+  assert.ok(tag, 'missing #conf-badge');
+  assert.ok(/role="button"/.test(tag[0]), '#conf-badge must be a button');
+  assert.ok(/tabindex="0"/.test(tag[0]), '#conf-badge must be focusable');
+});
+check('two model waves 20/18 mph: 2 models, finite spread, valid level', () => {
+  const entry = {
+    speedMph: 20, dirTrueDeg: 315, tEffH: 8,
+    confidence: { modelWave: {
+      hrrr: { label: 'HRRR', waveWindMph: 20, waveDirDeg: 315 },
+      gfs: { label: 'GFS', waveWindMph: 18, waveDirDeg: 315 },
+    } },
+  };
+  const wc = waveConfidenceForFrame(tables, entry, { gamma: -0.474 });
+  assert.strictEqual(wc.models.length, 2);
+  assert.ok(wc.maxHs > wc.minHs, `max ${wc.maxHs} min ${wc.minHs}`);
+  assert.ok(Number.isFinite(wc.spreadFt), `spread ${wc.spreadFt}`);
+  assert.ok(['high', 'med', 'low'].includes(wc.level), `level ${wc.level}`);
+  console.log(`       20/18 mph -> ${wc.minHs.toFixed(2)}-${wc.maxHs.toFixed(2)} ft, ` +
+    `spread ${wc.spreadFt.toFixed(2)} ft, ${wc.level}`);
+});
+check('light-wind direction noise is gone: 2 mph 0 vs 180 -> high, spread < 0.4', () => {
+  const entry = {
+    speedMph: 2, dirTrueDeg: 0, tEffH: 1,
+    confidence: { modelWave: {
+      hrrr: { label: 'HRRR', waveWindMph: 2, waveDirDeg: 0 },
+      gfs: { label: 'GFS', waveWindMph: 2, waveDirDeg: 180 },
+    } },
+  };
+  const wc = waveConfidenceForFrame(tables, entry, { gamma: -0.474 });
+  assert.ok(wc.spreadFt < 0.4, `spread ${wc.spreadFt}`);
+  assert.strictEqual(wc.level, 'high');
+  console.log(`       2 mph 0/180 -> spread ${wc.spreadFt.toFixed(3)} ft, ${wc.level}`);
+});
+check('computeFrame light skips roller/steepness but keeps maxHs', () => {
+  const f = computeFrame(tables, { speedMph: 30, dirTrueDeg: 315, tEffH: 8 }, { gamma: -0.474, light: true });
+  assert.strictEqual(f.rollerFt, 0);
+  assert.strictEqual(f.hlMax, 0);
+  assert.ok(Number.isFinite(f.maxHs) && f.maxHs > 0, `maxHs ${f.maxHs}`);
 });
 
 console.log(`\n${failures === 0 ? 'ALL TESTS PASSED' : failures + ' TEST(S) FAILED'}`);

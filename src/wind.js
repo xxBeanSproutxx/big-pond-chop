@@ -23,6 +23,17 @@ const MINUTELY = 'wind_speed_10m,wind_direction_10m,wind_gusts_10m,temperature_2
 const STEP_H = 0.25;
 const D2R = Math.PI / 180;
 
+// Stage 8F: coarse-model over-water roughness correction. ECMWF's ~25 km grid
+// smooths the lake, so it reads systematically low over water; calibrate its
+// speed up toward the HRRR/GFS magnitude (and GFS only half, and only when HRRR
+// is absent, since GFS Seamless carries HRRR at short range). Clamped to
+// [1.15, 1.60]; non-positive / non-finite -> 1.
+function coarseRoughness(speedMph) {
+  const s = Number(speedMph);
+  if (!Number.isFinite(s) || s <= 0) return 1;
+  return Math.min(1.60, Math.max(1.15, 1.15 + 0.026 * s));
+}
+
 // bearing_grid = ((dir_true - gamma) % 360 + 360) % 360, gamma from meta.v1.json.
 function gammaToGrid(dirTrueDeg, gammaDeg) {
   return ((dirTrueDeg - gammaDeg) % 360 + 360) % 360;
@@ -338,6 +349,7 @@ function selectBlock(block, feather) {
   for (let i = 0; i < n; i++) {
     const sp = {}, dr = {}, gu = {}, tp = {};
     const speedVals = [], dirVals = [];
+    const modelWind = {};
     for (const m of MODELS) {
       sp[m.key] = num(blockVal(block, 'wind_speed_10m' + m.suffix, i));
       dr[m.key] = num(blockVal(block, 'wind_direction_10m' + m.suffix, i));
@@ -345,6 +357,18 @@ function selectBlock(block, feather) {
       tp[m.key] = num(blockVal(block, 'temperature_2m' + m.suffix, i));
       if (sp[m.key] != null) speedVals.push(sp[m.key]);
       if (dr[m.key] != null) dirVals.push(dr[m.key]);
+    }
+    const hrrrPresent = sp.hrrr != null;
+    for (const m of MODELS) {
+      let adj = sp[m.key];
+      if (adj != null) {
+        if (m.key === 'ecmwf') adj = adj * coarseRoughness(adj);
+        else if (m.key === 'gfs' && !hrrrPresent) adj = adj * (1 + 0.5 * (coarseRoughness(adj) - 1));
+        adj = Math.min(60, Math.max(0, adj));
+      }
+      modelWind[m.key] = {
+        label: m.label, speed: adj, dir: dr[m.key], gust: gu[m.key], temp: tp[m.key],
+      };
     }
 
     const speedSpreadMph = speedVals.length ? Math.max(...speedVals) - Math.min(...speedVals) : 0;
@@ -400,7 +424,7 @@ function selectBlock(block, feather) {
     probs[i] = firstFinite(block, precipKeys('precipitation_probability'), i);
 
     speeds[i] = speed; dirs[i] = dir; gusts[i] = gust; temps[i] = temp;
-    conf[i] = { time: time[i], level, speedSpreadMph, dirSpreadDeg, models, model };
+    conf[i] = { time: time[i], level, speedSpreadMph, dirSpreadDeg, models, model, modelWind };
   }
 
   return {
@@ -532,6 +556,56 @@ function applyForcing(series, opts = {}) {
   return series;
 }
 
+// Stage 8F: run each model's corrected wind through the same forcing + stateful
+// wave model, then store the wave-driving wind it produced on every original
+// entry's confidence object. `series` must already carry confidence.modelWind
+// (selectBlock) and have been through waveMath.integrateWaveState once. The
+// shadow series is a copy, so the displayed forecast is never modified.
+function attachModelWaveState(series, opts = {}) {
+  for (const key of ['hrrr', 'gfs', 'ecmwf']) {
+    let first = -1, last = -1;
+    for (let i = 0; i < series.length; i++) {
+      const c = series[i].confidence;
+      const m = c && c.modelWind && c.modelWind[key];
+      if (m && Number.isFinite(Number(m.speed))) {
+        if (first < 0) first = i;
+        last = i;
+      }
+    }
+    if (first < 0 || last - first < 1) continue; // fewer than 2 usable frames
+    const shadow = [];
+    for (let i = first; i <= last; i++) {
+      const e = series[i];
+      const m = e.confidence && e.confidence.modelWind && e.confidence.modelWind[key];
+      let copy;
+      if (m && Number.isFinite(Number(m.speed))) {
+        copy = { ...e, speedMph: m.speed, gustMph: m.gust, tempF: m.temp, dirTrueDeg: m.dir, confidence: null };
+      } else {
+        copy = { ...e, speedMph: 0, gustMph: 0, dirTrueDeg: 0, confidence: null };
+      }
+      delete copy.waveSpeedMph;
+      delete copy.waveWindMph;
+      delete copy.waveDirDeg;
+      delete copy.waveScale;
+      delete copy.waveHsFt;
+      shadow.push(copy);
+    }
+    applyForcing(shadow, { waterTempF: opts.waterTempF });
+    waveMath.integrateWaveState(shadow);
+    for (let j = 0; j < shadow.length; j++) {
+      const orig = series[first + j];
+      if (!orig.confidence) continue;
+      const m = orig.confidence.modelWind && orig.confidence.modelWind[key];
+      if (!orig.confidence.modelWave) orig.confidence.modelWave = {};
+      orig.confidence.modelWave[key] = {
+        label: m ? m.label : null,
+        waveWindMph: shadow[j].waveWindMph,
+        waveDirDeg: shadow[j].waveDirDeg,
+      };
+    }
+  }
+}
+
 // One raw location object -> 15-min series for the 24h window (native minutely_15
 // when present, else hourly expanded 4x). Single path shared by lake and shore.
 function seriesFor24(json, gamma) {
@@ -611,6 +685,7 @@ async function ingest(opts = {}) {
     if (live) nowcast.applyNowcastBias(series, live, now);
     waveMath.integrateWaveState(series); // once, over the final assembled series
     attachConfidence(series, selected.confidence);
+    attachModelWaveState(series, { waterTempF: opts.waterTempF });
     const day = selectRange(series, today, wideDays);
     return {
       point, gamma, series, day, currentIndex: currentIndex(day, now),
@@ -624,6 +699,7 @@ async function ingest(opts = {}) {
   if (live) nowcast.applyNowcastBias(series, live, now);
   waveMath.integrateWaveState(series); // once, over the final assembled series
   attachConfidence(series, selected.confidence);
+  attachModelWaveState(series, { waterTempF: opts.waterTempF });
   const day = selectDay(series, today);
   return {
     point, gamma, series, day, currentIndex: currentIndex(day, now),
@@ -636,5 +712,5 @@ module.exports = {
   buildSeries, buildSeriesFrom, interpolate15, expandHourlyVector,
   chicagoNow, selectDay, selectRange, currentIndex, buildUrl, fetchWind,
   selectModelPayload, attachConfidence, pointFromQuery, ingest, firstDaySlice,
-  waterTempFForDate, stabilityFactor, applyForcing,
+  waterTempFForDate, stabilityFactor, applyForcing, coarseRoughness, attachModelWaveState,
 };

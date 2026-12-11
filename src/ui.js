@@ -441,14 +441,33 @@ function windHeatGradient(speeds) {
   return `linear-gradient(90deg, ${stops.join(', ')})`;
 }
 
-function confidenceBadge(conf) {
+// Stage 8F: confidence from the spread of the predicted wave height each model
+// would produce. Thresholds scale with the mean sea: a 0.4 ft spread on a 1 ft
+// lake is not the same as on a 5 ft lake. Non-finite inputs -> null.
+function waveConfidenceLevel(spreadFt, meanHs) {
+  const spread = Number(spreadFt), mean = Number(meanHs);
+  if (!Number.isFinite(spread) || !Number.isFinite(mean) || mean < 0) return null;
+  const high = Math.max(0.4, 0.20 * mean);
+  const med = Math.max(0.8, 0.35 * mean);
+  return spread <= high ? 'high' : spread <= med ? 'med' : 'low';
+}
+
+function confidenceBadge(conf, waveConf) {
+  if (waveConf && waveConf.level) {
+    const level = waveConf.level;
+    const text = level === 'high' ? 'High' : level === 'med' ? 'Med' : 'Low';
+    const range = `Models: ${Number(waveConf.minHs).toFixed(1)}–${Number(waveConf.maxHs).toFixed(1)} ft`;
+    const spreadFt = Number(waveConf.spreadFt);
+    const title = `${range} · spread ${Number.isFinite(spreadFt) ? spreadFt.toFixed(1) : '—'} ft`;
+    return { text, level, title, range };
+  }
   const level = conf && (conf.level === 'high' || conf.level === 'med' || conf.level === 'low') ? conf.level : null;
   if (!level) return null;
   const text = level === 'high' ? 'High' : level === 'med' ? 'Med' : 'Low';
   const spread = Number(conf.speedSpreadMph);
   const dir = Number(conf.dirSpreadDeg);
   const title = `${conf.model || 'model'} · spread ${Number.isFinite(spread) ? spread.toFixed(1) : '—'} mph · dir ${Number.isFinite(dir) ? Math.round(dir) + '°' : '—'}`;
-  return { text, level, title };
+  return { text, level, title, range: null };
 }
 
 // Stage 8C: live-vs-forecast pill. null when either side is not a finite speed —
@@ -577,6 +596,6 @@ module.exports = {
   comfortTier, formatClockLocal, formatPillTime, formatPillTimeAt, dayLabel,
   stampLine, conditionsLine, cardTopFor,
   WIND_HEAT, windHeatColor, windHeatGradient,
-  confidenceBadge, livePill, shelterLine,
+  waveConfidenceLevel, confidenceBadge, livePill, shelterLine,
   clockHHMM, bestWindow, bestWindowLine,
 };

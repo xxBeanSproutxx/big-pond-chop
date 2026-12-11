@@ -453,6 +453,33 @@ check('missing spread/dir -> em dash, never NaN', () => {
 });
 
 
+console.log('\n== [16b] stage 8F wave-height confidence ==');
+check('waveConfidenceLevel thresholds scale with the mean sea', () => {
+  assert.strictEqual(ui.waveConfidenceLevel(0.2, 1.0), 'high');
+  assert.strictEqual(ui.waveConfidenceLevel(0.5, 2.0), 'med');
+  assert.strictEqual(ui.waveConfidenceLevel(1.2, 2.0), 'low');
+  assert.strictEqual(ui.waveConfidenceLevel(0.9, 5.0), 'high');
+  assert.strictEqual(ui.waveConfidenceLevel(1.2, 5.0), 'med');
+  assert.strictEqual(ui.waveConfidenceLevel(NaN, 2), null);
+  assert.strictEqual(ui.waveConfidenceLevel(1, NaN), null);
+});
+check('confidenceBadge prefers the wave-conf range and level', () => {
+  const b = ui.confidenceBadge(
+    { level: 'low' },
+    { level: 'high', minHs: 1.8, maxHs: 3.1, spreadFt: 1.3, meanHs: 2.4 },
+  );
+  assert.strictEqual(b.text, 'High');
+  assert.strictEqual(b.level, 'high');
+  assert.strictEqual(b.range, 'Models: 1.8–3.1 ft');
+  assert.ok(b.title.includes('spread 1.3 ft'), b.title);
+});
+check('legacy wind-spread badge is preserved with a null range', () => {
+  const b = ui.confidenceBadge({ level: 'med', model: 'HRRR', speedSpreadMph: 3, dirSpreadDeg: 10 });
+  assert.strictEqual(b.text, 'Med');
+  assert.strictEqual(b.range, null);
+  assert.ok(b.title.includes('spread 3.0 mph'), b.title);
+});
+
 console.log('\n== [17] stage 8C live pill ==');
 check('null nowcast or non-finite forecast -> null', () => {
   assert.strictEqual(ui.livePill(null, 13), null);

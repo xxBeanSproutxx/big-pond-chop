@@ -249,10 +249,49 @@ function computeFrame(tables, entry, opts = {}) {
   for (let i = 0; i < capped.length; i++) {
     if (capped[i] > maxHs) { maxHs = capped[i]; maxIdx = i; }
   }
-  const depthMax = tables.depth[maxIdx] * 0.25;
-  const rollerFt = hmaxFt(afterKs[maxIdx], depthMax);
-  const hlMax = waveMath.lakeMaxSteepness(afterKs, ts, tables.depth);
+  let rollerFt = 0, hlMax = 0;
+  if (!opts.light) { // confidence models only need maxHs; skip roller/steepness scans
+    const depthMax = tables.depth[maxIdx] * 0.25;
+    rollerFt = hmaxFt(afterKs[maxIdx], depthMax);
+    hlMax = waveMath.lakeMaxSteepness(afterKs, ts, tables.depth);
+  }
   return { capped, afterKs, ts, maxHs, maxIdx, rollerFt, hlMax };
+}
+
+// Stage 8F: per-frame spread of the wave height each model would produce, after
+// the coarse-model roughness correction. The badge level follows the spread
+// relative to the mean sea, not the raw wind disagreement.
+function waveConfidenceForFrame(tables, entry, opts = {}) {
+  const mw = entry && entry.confidence && entry.confidence.modelWave;
+  if (!mw) return null;
+  if (entry.waveConfidence) return entry.waveConfidence;
+  const models = [];
+  for (const key of ['hrrr', 'gfs', 'ecmwf']) {
+    const m = mw[key];
+    if (!m || !Number.isFinite(Number(m.waveWindMph))) continue;
+    const f = computeFrame(
+      tables,
+      { ...entry, waveWindMph: m.waveWindMph, waveDirDeg: m.waveDirDeg },
+      {
+        gamma: opts.gamma || 0, out: opts.out, outAfterKs: opts.outAfterKs,
+        outTs: opts.outTs, light: true,
+      },
+    );
+    models.push({ label: m.label, hs: f.maxHs });
+  }
+  if (models.length < 2) return null;
+  let minHs = Infinity, maxHs = -Infinity, sum = 0;
+  for (const x of models) {
+    if (x.hs < minHs) minHs = x.hs;
+    if (x.hs > maxHs) maxHs = x.hs;
+    sum += x.hs;
+  }
+  const meanHs = sum / models.length;
+  const spreadFt = maxHs - minHs;
+  const level = ui.waveConfidenceLevel(spreadFt, meanHs) || 'low';
+  const result = { level, minHs, maxHs, meanHs, spreadFt, models };
+  entry.waveConfidence = result;
+  return result;
 }
 
 // ---- colour scale (land transparent, calm water opaque navy) ----
@@ -469,6 +508,25 @@ async function mount(deps) {
     windBadge.addEventListener(t, (e) => e.stopPropagation());
     horizonEl.addEventListener(t, (e) => e.stopPropagation());
   });
+  // Stage 8F: tap/Enter on the confidence badge shows the model wave-height range.
+  const confPop = document.getElementById('conf-pop');
+  let confPopTimer = null;
+  function showConfPop() {
+    if (!confEl || confEl.hidden || !confEl.dataset.range || !confPop) return;
+    confPop.textContent = confEl.dataset.range;
+    confPop.hidden = false;
+    if (confPopTimer) clearTimeout(confPopTimer);
+    confPopTimer = setTimeout(() => { confPop.hidden = true; confPopTimer = null; }, 4000);
+  }
+  if (confEl) {
+    confEl.addEventListener('click', showConfPop);
+    confEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+        e.preventDefault();
+        showConfPop();
+      }
+    });
+  }
   const q = new URLSearchParams(location.search);
   const point = wind.pointFromQuery(location.search);
   const DEFAULT_HINT = 'tap the lake for a local readout';
@@ -1456,21 +1514,29 @@ async function mount(deps) {
     const pills = ui.windPills(e.speedMph, null, e.gustMph);
     lakeEl.textContent = pills.lake;
     gustEl.textContent = pills.gust;
-    const cb = ui.confidenceBadge(e.confidence);
+    const wc = waveConfidenceForFrame(tables, e, {
+      gamma, out: scratch.out, outAfterKs: scratch.afterKs, outTs: scratch.ts,
+    });
+    const cb = ui.confidenceBadge(e.confidence, wc);
     if (confEl) {
       if (!cb) {
         confEl.hidden = true;
         confEl.textContent = '—';
         confEl.className = 'conf conf-low';
         confEl.removeAttribute('title');
+        delete confEl.dataset.range;
+        if (confPop) confPop.hidden = true;
       } else {
         confEl.hidden = false;
         confEl.textContent = cb.text;
         confEl.className = 'conf conf-' + cb.level;
         confEl.title = cb.title;
+        confEl.dataset.range = cb.range || '';
+        confEl.dataset.level = cb.level;
+        confEl.setAttribute('aria-label', `Forecast confidence ${cb.text}. Tap for model range.`);
       }
     }
-    body.dataset.confidence = e.confidence ? e.confidence.level : '';
+    body.dataset.confidence = wc ? wc.level : (e.confidence ? e.confidence.level : '');
     const lp = ui.livePill(nowcast, nowcastForecastSpeed);
     if (liveStrip) {
       liveStrip.hidden = false;
@@ -1897,7 +1963,7 @@ module.exports = {
   SCALE_FT, TILE_URL, TILE_ATTRIBUTION, TILE_MAX_ZOOM, OVERLAY_OPACITY, PLAY_INTERVAL_MS,
   FRAME_MINUTES, FRAME_CACHE_MAX, PLAY_MAX_WIDTH,
   gridToLonlat, lonlatToGrid, displayBounds, pickDisplayDims, targetWidth, playWidth,
-  bilinearSample, gatherRaster, hmaxFt, computeFrame, paintRaster,
+  bilinearSample, gatherRaster, hmaxFt, computeFrame, waveConfidenceForFrame, paintRaster,
   landMaskRaster, smoothRaster, cacheKey, frameBytes, createFrameCache, mount,
   offscreenSupported, revokeUrl, shouldPaintResult, shouldPaintMap, encodeOffscreen,
   pxPerDay, pxPerFrame, tapeTranslate, idxFromDrag, dayPartitions, playStep, nextPlayIdx,
