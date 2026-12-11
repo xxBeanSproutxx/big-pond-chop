@@ -407,6 +407,8 @@ function createFrameCache(opts = {}) {
 // ---- browser app ----
 let boatClass = ui.BOAT_CLASS_DEFAULT;
 let nowIdxGlobal = 0;
+let bestSeries = null;
+let bestStartIdx = 0;
 let bestGen = 0;
 
 async function mount(deps) {
@@ -1681,18 +1683,18 @@ async function mount(deps) {
   // data apply (horizon change/refresh), never on scrub. Failure hides the strip.
   function updateBestWindow() {
     if (!bestStrip) return;
-    if (!frames.length || !sunTimesUtc) { bestStrip.hidden = true; return; }
+    if (!bestSeries || !bestSeries.length || !sunTimesUtc) { bestStrip.hidden = true; return; }
     try {
-      const endEx = Math.min(frames.length, nowIdxGlobal + 192);
+      const endEx = Math.min(bestSeries.length, bestStartIdx + 192);
       const entries = [];
-      for (let i = nowIdxGlobal; i < endEx; i += 4) {
-        const f = computeFrame(tables, frames[i], { gamma, ...scratch });
-        entries.push({ time: frames[i].time, hs: f.maxHs });
+      for (let i = bestStartIdx; i < endEx; i += 4) {
+        const f = computeFrame(tables, bestSeries[i], { gamma, ...scratch });
+        entries.push({ time: bestSeries[i].time, hs: f.maxHs });
       }
       const last = endEx - 1;
-      if (last >= nowIdxGlobal && (last - nowIdxGlobal) % 4 !== 0) {
-        const f = computeFrame(tables, frames[last], { gamma, ...scratch });
-        entries.push({ time: frames[last].time, hs: f.maxHs });
+      if (last >= bestStartIdx && (last - bestStartIdx) % 4 !== 0) {
+        const f = computeFrame(tables, bestSeries[last], { gamma, ...scratch });
+        entries.push({ time: bestSeries[last].time, hs: f.maxHs });
       }
       const sunByDate = {};
       for (const e of entries) {
@@ -1763,6 +1765,10 @@ async function mount(deps) {
     applied = true;
     const nowIdx = Number.isFinite(data.currentIndex) ? data.currentIndex : 0;
     nowIdxGlobal = nowIdx;
+    bestSeries = Array.isArray(data.series) && data.series.length ? data.series : frames;
+    const startTime = frames[nowIdxGlobal] && frames[nowIdxGlobal].time;
+    const found = startTime ? bestSeries.findIndex((e) => e.time === startTime) : -1;
+    bestStartIdx = found >= 0 ? found : 0;
     // The now-tick marks the real "now"; an explicit ?hour=/?frame= override hides it.
     if (!q.has('hour') && !q.has('frame') && frames.length) {
       nowTickIdx = nowIdx;
